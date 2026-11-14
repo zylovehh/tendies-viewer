@@ -73,8 +73,8 @@ private struct VersionFile: Decodable {
 enum UpdateChecker {
     /// 本版的对外版本号（下载页/version.json 里 viewer 那节的号）。
     /// 发新版时这里和 version.json 一起 +0.1，不然新版装上还会弹“有新版本”。
-    static let localTag = "V1.2"
-    static let localNumber = 1.2
+    static let localTag = "V1.3"
+    static let localNumber = 1.3
 
     /// 下载页上的 version.json 地址。
     static let versionURL = URL(string: "https://zylovehh.github.io/wallive-clone/version.json")!
@@ -85,7 +85,11 @@ enum UpdateChecker {
     /// 拉不到（没网、文件没了）就当没新版，不报错、不打扰。
     static func checkForUpdate() async -> RemoteVersion? {
         do {
-            let (data, _) = try await URLSession.shared.data(from: versionURL)
+            // 不走缓存直接拉最新：GitHub Pages 给 version.json 设了 10 分钟缓存，
+            // 用默认策略推完新版 10 分钟内还读到旧号、旧版不弹更新。每次都直接拉最新的。
+            var request = URLRequest(url: versionURL)
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            let (data, _) = try await URLSession.shared.data(for: request)
             let file = try JSONDecoder().decode(VersionFile.self, from: data)
             guard let section = file.viewer else { return nil }
             if section.number > localNumber {
