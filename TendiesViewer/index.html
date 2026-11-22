@@ -31,6 +31,23 @@ tendiesInput.addEventListener('change', async (event) => {
   }
 });
 
+// 原生分享导入桥：系统分享 .tendies 到 App 时，原生侧把文件 base64 发到这里。
+// 这里转成 File 再走同一套 importPosterKitTendies，不用再点“导入 .tendies”。
+window.__nativeImportZip = async function(base64, filename) {
+  try {
+    $('msg').textContent = '正在读取并解析 Tendies 壁纸包…';
+    const bin = atob(base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const file = new File([bytes], filename || 'wallpaper.tendies', { type: 'application/zip' });
+    await importPosterKitTendies(file);
+    $('msg').textContent = '导入完成：已解析 CAML 图层并显示预览。';
+  } catch (error) {
+    console.error('[Tendies import]', error);
+    $('msg').textContent = '导入失败：' + (error && error.message ? error.message : String(error));
+  }
+};
+
 function xmlChildrenByLocalName(node, localName) {
   return Array.from(node.getElementsByTagNameNS('*', localName));
 }
@@ -729,6 +746,23 @@ tendiesInput.addEventListener('change', async (event) => {
     tendiesInput.value = '';
   }
 });
+
+// 原生分享导入桥：系统分享 .tendies 到 App 时，原生侧把文件 base64 发到这里。
+// 这里转成 File 再走同一套 importPosterKitTendies，不用再点“导入 .tendies”。
+window.__nativeImportZip = async function(base64, filename) {
+  try {
+    $('msg').textContent = '正在读取并解析 Tendies 壁纸包…';
+    const bin = atob(base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const file = new File([bytes], filename || 'wallpaper.tendies', { type: 'application/zip' });
+    await importPosterKitTendies(file);
+    $('msg').textContent = '导入完成：已解析 CAML 图层并显示预览。';
+  } catch (error) {
+    console.error('[Tendies import]', error);
+    $('msg').textContent = '导入失败：' + (error && error.message ? error.message : String(error));
+  }
+};
 
 function xmlChildrenByLocalName(node, localName) {
   return Array.from(node.getElementsByTagNameNS('*', localName));
