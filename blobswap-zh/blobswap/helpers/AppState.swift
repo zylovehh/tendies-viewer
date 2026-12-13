@@ -79,6 +79,51 @@ final class AppState: ObservableObject {
                 bs_set_carrier(encoded)
             }
         }
+        if carrier_path == nil {
+            try_auto_carrier()
+        }
+    }
+
+    /// 自动找载体，不用选文件夹：先试 App 自己的 Documents
+    /// （开了文件共享后它在「我的 iPhone」下面，书签带 FileProvider 标识），
+    /// 再试 iCloud 云盘目录。哪个书签带 fp: 标识就用哪个。
+    func try_auto_carrier() {
+        let fm = FileManager.default
+        var candidates: [(String, URL)] = []
+        if let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
+            // 放个占位文件，让系统把这个文件夹登记进文件 App
+            let keep = docs.appendingPathComponent("blobswap.txt")
+            if !fm.fileExists(atPath: keep.path) {
+                try? "blobswap 汉化版".write(to: keep, atomically: true, encoding: .utf8)
+            }
+            candidates.append(("自己的 Documents 文件夹", docs))
+        }
+        let mobileDocs = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Library/Mobile Documents")
+        candidates.append(("iCloud 云盘", mobileDocs.appendingPathComponent("com~apple~CloudDocs")))
+        candidates.append(("Mobile Documents", mobileDocs))
+
+        for (label, url) in candidates {
+            do {
+                let bookmark = try url.bookmarkData(
+                    options: [],
+                    includingResourceValuesForKeys: nil,
+                    relativeTo: nil
+                )
+                let has_fp = bookmark.range(of: Data("fp:/".utf8)) != nil
+                print("(bs) 自动载体试 \(label)：书签 \(bookmark.count) 字节，FileProvider 标识 \(has_fp ? "有" : "没有")")
+                if has_fp {
+                    UserDefaults.standard.set(bookmark, forKey: "carrier_bm")
+                    carrier_path = url.path
+                    bs_set_carrier(bookmark)
+                    print("(bs) 已自动设置载体文件夹：\(url.path)")
+                    return
+                }
+            } catch {
+                print("(bs) 自动载体试 \(label)：书签做不出来（\(error.localizedDescription)）")
+            }
+        }
+        print("(bs) 自动载体没找到，还是得手动选文件夹")
     }
 
     func set_carrier(url: URL) {
@@ -117,6 +162,9 @@ final class AppState: ObservableObject {
     }
 
     func issue_token() {
+        if carrier_path == nil {
+            try_auto_carrier()
+        }
         if carrier_path == nil {
             token = "获取令牌失败。"
             print("(bs) 还没选载体文件夹，先在主界面点「选择载体文件夹」")
