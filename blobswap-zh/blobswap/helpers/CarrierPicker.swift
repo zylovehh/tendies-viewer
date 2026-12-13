@@ -23,7 +23,7 @@ final class CarrierPicker: NSObject, UIDocumentPickerDelegate {
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
         picker.delegate = self
         picker.allowsMultipleSelection = false
-        picker.shouldShowFileExtensions = true
+        picker.modalPresentationStyle = .formSheet
 
         guard let top = Self.topViewController() else {
             print("(bs) 找不到顶层界面，无法打开文件夹选择器")
