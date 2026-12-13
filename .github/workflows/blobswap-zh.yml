@@ -1,0 +1,77 @@
+name: blobswap 汉化版编包
+
+on:
+  push:
+    branches:
+      - blobswap-zh
+    paths:
+      - "blobswap-zh/**"
+      - ".github/workflows/blobswap-zh.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: blobswap-zh
+
+    steps:
+      - name: 拉代码
+        uses: actions/checkout@v4
+
+      - name: 还原图标
+        run: |
+          base64 -D -i icon-asset.png.b64 -o blobswap/other/blobswap.icon/Assets/folder.fill.badge.gearshape.png
+          ls -l blobswap/other/blobswap.icon/Assets/
+
+      - name: 编包
+        run: |
+          xcodebuild \
+            -project blobswap.xcodeproj \
+            -scheme blobswap \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: 打包 IPA
+        run: |
+          app_path="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/blobswap.app"
+          package_dir="$RUNNER_TEMP/ipa/Payload"
+          ipa_path="$RUNNER_TEMP/blobswap-zh.ipa"
+
+          test -d "$app_path"
+          mkdir -p "$package_dir"
+          cp -R "$app_path" "$package_dir/"
+          cd "$RUNNER_TEMP/ipa"
+          zip -qry "$ipa_path" Payload
+          unzip -l "$ipa_path" | grep -q "Payload/blobswap.app/"
+
+          echo "IPA_PATH=$ipa_path" >> "$GITHUB_ENV"
+
+      - name: 发布 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="blobswap-zh-${GITHUB_SHA}"
+          title="blobswap 汉化修复版 ${GITHUB_SHA:0:7}"
+
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" "$IPA_PATH" \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+            gh release edit "$tag" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$title"
+          else
+            gh release create "$tag" "$IPA_PATH" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "$title" \
+              --notes "blobswap 汉化修复版未签名包，提交 $GITHUB_SHA。修复载体文件夹选择，界面简体中文。自己签名后安装（签名带 Siri 权限）。"
+          fi
