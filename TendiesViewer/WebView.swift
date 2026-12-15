@@ -978,27 +978,29 @@ struct WebView: UIViewRepresentable {
         private func handleTendiesShare(_ body: Any) {
             guard let dict = body as? [String: Any],
                   let projectId = dict["projectId"] as? String,
-                  let tendiesFile = dict["tendiesFile"] as? String,
                   let name = dict["name"] as? String
             else { return }
+            // tendiesFile 可空：只分享录制视频时不带壁纸包，只发 videoFile 那一份。
+            let tendiesFile = dict["tendiesFile"] as? String
             guard let base = localBaseDir() else { return }
             let safeProject = projectId.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
             guard !safeProject.isEmpty else { return }
             let projectDir = base.appendingPathComponent(safeProject)
-            let tendiesURL = projectDir.appendingPathComponent(tendiesFile)
-            guard FileManager.default.fileExists(atPath: tendiesURL.path) else { return }
-
             let safeName = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: "\\", with: "-")
             let tmpDir = FileManager.default.temporaryDirectory
             var items: [URL] = []
             var tmpFiles: [URL] = []
-            let tendiesTmp = tmpDir.appendingPathComponent("\(safeName).tendies")
-            try? FileManager.default.removeItem(at: tendiesTmp)
-            if (try? FileManager.default.copyItem(at: tendiesURL, to: tendiesTmp)) != nil {
-                items.append(tendiesTmp)
-                tmpFiles.append(tendiesTmp)
-            } else {
-                return
+            if let tendiesFile = tendiesFile {
+                let tendiesURL = projectDir.appendingPathComponent(tendiesFile)
+                guard FileManager.default.fileExists(atPath: tendiesURL.path) else { return }
+                let tendiesTmp = tmpDir.appendingPathComponent("\(safeName).tendies")
+                try? FileManager.default.removeItem(at: tendiesTmp)
+                if (try? FileManager.default.copyItem(at: tendiesURL, to: tendiesTmp)) != nil {
+                    items.append(tendiesTmp)
+                    tmpFiles.append(tendiesTmp)
+                } else {
+                    return
+                }
             }
             if let videoFile = dict["videoFile"] as? String {
                 let videoURL = projectDir.appendingPathComponent(videoFile)
@@ -1011,6 +1013,7 @@ struct WebView: UIViewRepresentable {
                     }
                 }
             }
+            guard !items.isEmpty else { return }
             let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
             sheet.excludedActivityTypes = [.assignToContact]
             sheet.completionWithItemsHandler = { _, _, _, _ in
