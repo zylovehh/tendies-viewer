@@ -770,7 +770,13 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
             // 下一帧再真加载。画布加载的线程安全性没实证，不挪后台。
             let variant = descriptor.variant(nightMode: nightMode)
             let styleSummary = descriptor.styleSummary
-            DispatchQueue.main.async { onCanvasLoading(true) }
+            // 状态变更一律异步投递：updateUIView 里同步改 SwiftUI 状态
+            // 会被吞/警告，封面和进度帧画不出来，同步加载一开始主线程
+            // 就冻住，界面只剩黑屏转圈（build23 看石穿海实证）。
+            DispatchQueue.main.async {
+                onCanvasProgress("正在打开画布…")
+                onCanvasLoading(true)
+            }
             // build23：画布逐层在主线程分片加载，每层之间让一帧给界面
             // 画封面/进度、响应关闭。私有引擎后台加载会挂（build22 实证），
             // 主线程整包同步加载又冻界面；分片是两头都能走的路。
@@ -793,8 +799,13 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
                 }
                 if index < canvasURLs.count {
                     let (label, url) = canvasURLs[index]
-                    onCanvasProgress("正在打开\(label)画布…（\(index + 1)/\(canvasURLs.count)）")
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+                    DispatchQueue.main.async {
+                        onCanvasProgress("正在打开\(label)画布…（\(index + 1)/\(canvasURLs.count)）")
+                    }
+                    // 首层前留 0.4 秒让封面+进度先画出来再同步加载，
+                    // 后续层间留 0.05 秒刷新进度、响应取消。
+                    let delay = index == 0 ? 0.4 : 0.05
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                         guard !coordinator.cancelled, coordinator.loadedKey == key else {
                             onCanvasLoading(false)
                             return
@@ -807,8 +818,8 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
                     }
                     return
                 }
-                onCanvasProgress("正在组装画面…")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak uiView, weak coordinator] in
+                DispatchQueue.main.async { onCanvasProgress("正在组装画面…") }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak uiView, weak coordinator] in
                 guard let uiView, let coordinator,
                       !coordinator.cancelled,
                       coordinator.loadedKey == key else {

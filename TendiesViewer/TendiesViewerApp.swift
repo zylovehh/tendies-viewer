@@ -37,21 +37,10 @@ struct TendiesViewerApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ZStack(alignment: .bottomLeading) {
-                WebView(incomingFile: incomingFile)
-                    .ignoresSafeArea(.all, edges: .all)
-                // 原生版本牌：不依赖网页，装的是哪一版一眼确认。
-                // 网页被旧缓存端出来时，这个牌子能证明原生壳已替换。
-                Text("V1.7 build 23")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(.black.opacity(0.45), in: Capsule())
-                    .padding(.leading, 10)
-                    .padding(.bottom, 10)
-                    .allowsHitTesting(false)
-            }
+            // 版本号只留网页左上角一处（2026-12-21 哥哥定），
+            // 左下角原生牌去掉，不挡画面。
+            WebView(incomingFile: incomingFile)
+                .ignoresSafeArea(.all, edges: .all)
                 // 小屏开大字体时界面不被撑爆：字号封顶，和壁纸匣/令牌助手一致。
                 .dynamicTypeSize(.small ... .large)
                 .onOpenURL { url in

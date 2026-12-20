@@ -807,8 +807,9 @@ struct NativeClockSettings {
 // 数字字顶约 97pt，数字字号约 128pt、粗细 600、默认体，小时补零。
 // 玻璃就是字形本身：渐变裁到字形上（上沿亮、中间半透透出壁纸、
 // 下沿回光）+ 折射暗边 + 镜面高光，和网页预览同一套停靠点。
-// 以前用 glassEffect 套带边距的文字，出来是字后面一块圆角玻璃板，
-// 真机没有这块板，已去掉。日期照真机是实字，不套玻璃。
+// build24 哥哥定：日期汉字与时钟数字同套系统原生液态玻璃
+// （glassEffect 清透档），不再只靠渐变仿。字形渐变保留在玻璃下
+// 保可读性，折射高光由系统玻璃给。
 // 设置共存：颜色做玻璃色调 + 字色，粗细/字体照设置，透明度走整体
 // 不透明度，拉长只竖向拉时间数字（顶不动，日期固定），上下照设置；
 // 实线模式纯色字。iOS 26 以下调用方保留原烘焙时钟兜底。
@@ -840,14 +841,8 @@ struct NativeGlassClockView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // 日期：实字，字顶对齐容器顶（调用方垫 60×scale，440 宽时约 68pt）。
-            Text(NativePreviewClockText.dateString(now: now))
-                .font(.system(size: dateSize, weight: .semibold, design: settings.fontDesign))
-                .tracking(0.3)
-                .lineLimit(1)
-                .fixedSize()
-                .foregroundStyle(settings.color)
-                .shadow(color: .black.opacity(0.3), radius: dateSize * 0.06, y: dateSize * 0.02)
+            // 日期：与数字同套系统原生液态玻璃，字顶对齐容器顶。
+            dateText
                 .offset(y: -glyphTopInset(size: dateSize, weight: .semibold))
                 .frame(height: 24 * scale, alignment: .top)
             // 时间：字形玻璃。字顶在日期字顶下方 26×scale（440 宽时
@@ -867,6 +862,26 @@ struct NativeGlassClockView: View {
                 != Calendar.current.component(.minute, from: now) {
                 now = tick
             }
+        }
+    }
+
+    @ViewBuilder
+    private var dateText: some View {
+        let label = Text(NativePreviewClockText.dateString(now: now))
+            .font(.system(size: dateSize, weight: .semibold, design: settings.fontDesign))
+            .tracking(0.3)
+            .lineLimit(1)
+            .fixedSize()
+            .foregroundStyle(settings.color)
+        if settings.solid {
+            label.shadow(color: .black.opacity(0.3), radius: dateSize * 0.06, y: dateSize * 0.02)
+        } else if #available(iOS 26.0, *) {
+            label
+                .padding(.horizontal, 10 * scale)
+                .padding(.vertical, 3 * scale)
+                .glassEffect(.clear.tint(settings.color.opacity(0.12)), in: Capsule())
+        } else {
+            label.shadow(color: .black.opacity(0.3), radius: dateSize * 0.06, y: dateSize * 0.02)
         }
     }
 
@@ -921,6 +936,24 @@ struct NativeGlassClockView: View {
                     ))
             }
             .shadow(color: .black.opacity(0.28), radius: timeSize * 0.06, y: timeSize * 0.02)
+            .padding(.horizontal, timeSize * 0.08)
+            .modifier(NativeClockGlassModifier(color: settings.color, corner: timeSize * 0.22))
+        }
+    }
+}
+
+/// 系统原生液态玻璃（iOS 26+ glassEffect 清透档），旧系统不套。
+private struct NativeClockGlassModifier: ViewModifier {
+    var color: Color
+    var corner: CGFloat
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(
+                .clear.tint(color.opacity(0.10)),
+                in: RoundedRectangle(cornerRadius: corner)
+            )
+        } else {
+            content
         }
     }
 }
@@ -1182,7 +1215,22 @@ struct NativePreviewView: View {
             Text(message)
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.85))
+                .multilineTextAlignment(.center)
+            // 阶段计时：卡住时一眼看出卡在哪一步、卡了多久，
+            // 不再只有一个转圈猜（build23 看石穿海黑屏教训）。
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                Text("已等 \(max(0, Int(context.date.timeIntervalSince(loader.startedAt)))) 秒")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+            Button("取消", action: onClose)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 28)
+                .padding(.vertical, 10)
+                .background(.ultraThinMaterial, in: Capsule())
         }
+        .padding(.horizontal, 28)
     }
 
     private func failedView(message: String, coverURL: URL?) -> some View {
@@ -1808,6 +1856,25 @@ final class NativePreviewLoader: ObservableObject {
     }
 
     @Published private(set) var phase: Phase = .loading("正在准备预览…")
+    /// 本次打开的起始时刻，加载界面显示已等秒数。
+    private(set) var startedAt = Date()
+    /// 最近一步进度，超时报错时带上，真机能报卡在哪一步。
+    private var lastStep = "正在准备预览…"
+    /// 阶段日志落盘（Documents/native-preview.log），卡死后也能查到最后一步。
+    private func logStep(_ message: String) {
+        lastStep = message
+        guard let docs = FileManager.default.urls(
+            for: .documentDirectory, in: .userDomainMask).first else { return }
+        let url = docs.appendingPathComponent("native-preview.log")
+        let line = "\(Date()) \(message)\n"
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data(line.utf8))
+        } else {
+            try? Data(line.utf8).write(to: url)
+        }
+    }
     private var task: Task<Void, Never>?
     /// 代次号：取消/重试/超时都 +1，旧任务晚到的结果一律丢弃，
     /// 防关掉又打开时旧任务把新界面改回转圈或错图。
@@ -1829,6 +1896,8 @@ final class NativePreviewLoader: ObservableObject {
     private func begin(projectId: String, name: String, forceRefresh: Bool) {
         generation += 1
         let gen = generation
+        startedAt = Date()
+        logStep("开始打开：\(name)")
         phase = .loading("正在准备预览…")
         armWatchdog(generation: gen, projectId: projectId)
         task = Task.detached(priority: .userInitiated) { [weak self] in
@@ -1841,6 +1910,7 @@ final class NativePreviewLoader: ObservableObject {
                 ) { message in
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.generation == gen else { return }
+                        self.logStep(message)
                         if case .loading = self.phase {
                             self.phase = .loading(message)
                         }
@@ -1888,8 +1958,9 @@ final class NativePreviewLoader: ObservableObject {
                 self.generation += 1
                 self.task?.cancel()
                 self.task = nil
+                self.logStep("准备阶段超时，最后一步：\(self.lastStep)")
                 self.phase = .failed(
-                    "预览打开超时，这张壁纸加载太慢或和当前系统不合。点重新打开会清缓存再试一次。",
+                    "预览打开超时，卡在「\(self.lastStep)」。点重新打开会清缓存再试一次。",
                     self.coverURL(projectId: projectId)
                 )
             }
