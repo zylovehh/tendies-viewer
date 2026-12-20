@@ -27,6 +27,27 @@ jobs:
             ls TendiesViewer/caplayground | head -20
             test -f TendiesViewer/caplayground/viewer.html
             test -f TendiesViewer/caplayground/editor/demo.html
+            # 查看器瘦身：官网首页演示/编辑器专用资源查看器用不上，整包塞进来有 15MB。
+            # 只在查看器打包环节裁，不动共享网页包（壁纸坊编辑器还要用这些）。
+            cd TendiesViewer/caplayground
+            rm -f featured.mp4 wallpaper-demo-old.mp4 app-light.png app-dark.png clock.png
+            rm -rf bloom templates auth docs
+            rm -f index.html index.txt account.html account.txt dashboard.html dashboard.txt \
+              wallpapers.html wallpapers.txt contributors.html contributors.txt roadmap.html roadmap.txt \
+              tos.html tos.txt privacy.html privacy.txt signin.html signin.txt \
+              forgot-password.html forgot-password.txt reset-password.html reset-password.txt \
+              tendies-check.html tendies-check.txt projects.html projects.txt
+            rm -rf _next/static/chunks/app/account _next/static/chunks/app/auth \
+              _next/static/chunks/app/contributors _next/static/chunks/app/dashboard \
+              _next/static/chunks/app/docs _next/static/chunks/app/forgot-password \
+              _next/static/chunks/app/privacy _next/static/chunks/app/projects \
+              _next/static/chunks/app/reset-password _next/static/chunks/app/roadmap \
+              _next/static/chunks/app/signin _next/static/chunks/app/tendies-check \
+              _next/static/chunks/app/tos _next/static/chunks/app/wallpapers
+            rm -f _next/static/chunks/app/page-*.js
+            sips -Z 256 icon-light.png icon-dark.png >/dev/null 2>&1 || true
+            cd ../..
+            du -sh TendiesViewer/caplayground
           fi
 
       - name: Build for generic iOS device (no signing)

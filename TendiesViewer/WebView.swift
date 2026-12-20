@@ -86,11 +86,20 @@ struct WebView: UIViewRepresentable {
         // /editor/任何新项目号都回落到 editor/demo.html，客户端再按 URL 里的
         // 真实项目号从 localStorage 取项目，路由才不会 404。
         // 查看器版：优先走 cap://app/viewer.html（壁纸查看器入口）。
-        if let url = URL(string: "cap://app/viewer.html") {
-            webView.load(URLRequest(url: url))
-        } else if let url = Bundle.main.url(forResource: "index", withExtension: "html") {
-            webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+        // 覆盖安装后 WebKit 会把旧版 viewer.html 和旧脚本从 HTTP 缓存里端出来，
+        // 界面看起来还是旧的（V1.6 build16 真机实证）。启动先清网页缓存
+        // （只清缓存，不动 localStorage 里的布局/时钟设置），清完再加载；
+        // 入口地址带版本号、请求忽略缓存，cap:// 响应也全部写了禁止缓存头。
+        let buildTag = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "0"
+        let loadViewer = {
+            if let url = URL(string: "cap://app/viewer.html?v=" + buildTag) {
+                webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 30))
+            }
         }
+        WKWebsiteDataStore.default().removeData(
+            ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache],
+            modifiedSince: .distantPast
+        ) { loadViewer() }
         // 分享进来的文件由 Coordinator 转给网页：先记下 webView，再开始监听。
         context.coordinator.hostWebView = webView
         context.coordinator.startObservingIncomingFile()
@@ -224,7 +233,7 @@ struct WebView: UIViewRepresentable {
                             case "mov": mime = "video/quicktime"
                             default: mime = "application/octet-stream"
                             }
-                            if let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": mime, "Content-Length": String(data.count)]) {
+                            if let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": mime, "Content-Length": String(data.count), "Cache-Control": "no-store, no-cache, must-revalidate", "Pragma": "no-cache"]) {
                                 urlSchemeTask.didReceive(resp); urlSchemeTask.didReceive(data); urlSchemeTask.didFinish(); return
                             }
                         }
@@ -243,14 +252,14 @@ struct WebView: UIViewRepresentable {
                 if url.path.hasPrefix("/editor/") {
                     let demoTxt = Bundle.main.resourceURL?.appendingPathComponent("caplayground/editor/demo.txt")
                     if let d = demoTxt, let data = try? Data(contentsOf: d),
-                       let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/x-component", "Content-Length": String(data.count)]) {
+                       let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/x-component", "Content-Length": String(data.count), "Cache-Control": "no-store, no-cache, must-revalidate", "Pragma": "no-cache"]) {
                         urlSchemeTask.didReceive(resp); urlSchemeTask.didReceive(data); urlSchemeTask.didFinish(); return
                     }
                 }
                 let txtPath = String(url.path.dropFirst()) + ".txt"
                 if let b = Bundle.main.resourceURL?.appendingPathComponent("caplayground"),
                    let data = try? Data(contentsOf: b.appendingPathComponent(txtPath)),
-                   let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/x-component", "Content-Length": String(data.count)]) {
+                   let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/x-component", "Content-Length": String(data.count), "Cache-Control": "no-store, no-cache, must-revalidate", "Pragma": "no-cache"]) {
                     urlSchemeTask.didReceive(resp); urlSchemeTask.didReceive(data); urlSchemeTask.didFinish(); return
                 }
                 if let resp = HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil) {
@@ -259,7 +268,7 @@ struct WebView: UIViewRepresentable {
                 return
             }
             var path = url.path
-            if path.isEmpty || path == "/" { path = "/projects.html" }
+            if path.isEmpty || path == "/" { path = "/viewer.html" }
             // 文件夹引用在包里是一个目录，url(forResource:) 找不到目录会返回 nil，
             // 原版 serve 在 base 为 nil 时直接 return、不回 404，请求就永远挂起、
             // 屏幕一直白。改走 resourceURL 拼目录，找不到时也要回 404，别静默挂起。
@@ -297,7 +306,7 @@ struct WebView: UIViewRepresentable {
                 case "webp": mime = "image/webp"
                 default: mime = "application/octet-stream"
                 }
-                if let resp = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": mime, "Content-Length": String(data.count)]) {
+                if let resp = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": mime, "Content-Length": String(data.count), "Cache-Control": "no-store, no-cache, must-revalidate", "Pragma": "no-cache"]) {
                     urlSchemeTask.didReceive(resp); urlSchemeTask.didReceive(data); urlSchemeTask.didFinish()
                 }
             }
@@ -308,7 +317,7 @@ struct WebView: UIViewRepresentable {
             }
             if path.hasPrefix("/editor/") { serve("editor/demo.html"); return }
             if let b = base, FileManager.default.fileExists(atPath: b.appendingPathComponent(rel + ".html").path) { serve(rel + ".html"); return }
-            serve("index.html")
+            serve("viewer.html")
         }
         func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {}
         // decideDestinationUsing 里记下的下载目标，downloadDidFinish 时用它弹分享单。
@@ -318,7 +327,7 @@ struct WebView: UIViewRepresentable {
         // MARK: - 新存储（请求式 cap://app/storage/）
         private func storageRespond(_ task: WKURLSchemeTask, status: Int, json: [String: Any]) {
             let data = (try? JSONSerialization.data(withJSONObject: json, options: [])) ?? Data("{\"ok\":false}".utf8)
-            if let resp = HTTPURLResponse(url: task.request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json", "Content-Length": String(data.count)]) {
+            if let resp = HTTPURLResponse(url: task.request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json", "Content-Length": String(data.count), "Cache-Control": "no-store, no-cache, must-revalidate", "Pragma": "no-cache"]) {
                 task.didReceive(resp); task.didReceive(data); task.didFinish()
             } else {
                 task.didFailWithError(NSError(domain: "cap", code: -1, userInfo: nil))
@@ -417,7 +426,7 @@ struct WebView: UIViewRepresentable {
                 guard let data = try? Data(contentsOf: fileURL) else {
                     storageRespond(task, status: 404, json: ["ok": false, "error": "not_found"]); return
                 }
-                if let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/octet-stream", "Content-Length": String(data.count)]) {
+                if let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/octet-stream", "Content-Length": String(data.count), "Cache-Control": "no-store, no-cache, must-revalidate", "Pragma": "no-cache"]) {
                     task.didReceive(resp); task.didReceive(data); task.didFinish()
                 } else {
                     task.didFailWithError(NSError(domain: "cap", code: -1, userInfo: nil))
