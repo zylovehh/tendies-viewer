@@ -6,6 +6,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-latest
@@ -97,3 +100,15 @@ jobs:
           name: TendiesViewer-unsigned-ipa
           path: TendiesViewer-unsigned.ipa
           if-no-files-found: error
+
+      # 产物下载要登录，编包机直接把 IPA 发到一个滚动 Release，
+      # 本地 curl 就能下下来拆包验版本，不用开浏览器点下载。
+      - name: Publish IPA to rolling release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view latest-build >/dev/null 2>&1 || \
+            gh release create latest-build --prerelease \
+              --title "最新编包" --notes "流水线自动发的最新未签名 IPA，验包用。"
+          gh release upload latest-build TendiesViewer-unsigned.ipa --clobber

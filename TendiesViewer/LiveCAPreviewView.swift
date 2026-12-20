@@ -730,6 +730,8 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
     var scrubProgress: CGFloat = -1
     /// 切态倍速（甩得越快越大），只在 stage 变化那次生效。
     var transitionSpeed: Double = 1.0
+    /// 回前台/重新出现时 +1：重申当前态，防切后台回来动画停在半路。
+    var resumeToken: Int = 0
     let onParallaxDetected: (Bool) -> Void
     /// 致命错误（一点画面都出不来）才走这里，界面换静态封面。
     let onLoadError: (String?) -> Void
@@ -779,7 +781,13 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
                 let scrubAvailable = uiView.hasPropertyTargets
                 uiView.setGyroEnabled(coordinator.latestGyroEnabled)
                 uiView.setClockVisible(coordinator.latestShowClock)
-                uiView.transition(to: coordinator.latestStage, immediate: true)
+                // loadVariant 里已经切到当前态并播点亮过渡，这里不要再切一次，
+                // 重复 setState 同一态会把刚开始的过渡打断/重播。
+                // 只有加载期间用户已经切了态，才补切过去。
+                if uiView.currentStage != coordinator.latestStage {
+                    uiView.transition(to: coordinator.latestStage, speed: 1.0, force: true)
+                }
+                coordinator.lastResumeToken = resumeToken
                 onParallaxDetected(detectedParallax)
                 onScrubDetected(scrubAvailable)
                 onLoadWarnings(result.warnings)
@@ -790,6 +798,12 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
         }
         uiView.setGyroEnabled(gyroEnabled)
         uiView.setClockVisible(showClock)
+        if coordinator.lastResumeToken != resumeToken {
+            coordinator.lastResumeToken = resumeToken
+            if scrubProgress < 0 {
+                uiView.reapplyCurrentStage()
+            }
+        }
         if scrubProgress >= 0 {
             coordinator.wasScrubbing = true
             uiView.scrub(from: scrubFrom, to: scrubTo, progress: scrubProgress)
@@ -815,6 +829,7 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
         var latestStage: LockScreenStage = .locked
         var latestGyroEnabled = false
         var latestShowClock = true
+        var lastResumeToken = 0
         weak var stageView: CamloLiveStageUIView?
 
         init(sessionToken _: UUID) {}
@@ -857,7 +872,7 @@ final class CamloLiveStageUIView: UIView {
         let homeValue: Double
     }
 
-    private var currentStage: LockScreenStage = .locked
+    private(set) var currentStage: LockScreenStage = .locked
     private var activeDuoSurface: DuoScreenSurface = .outerCover
     private var gyroActive = false
     private var showClock = true
@@ -1070,8 +1085,12 @@ final class CamloLiveStageUIView: UIView {
         // 只认裸名的话 7 张包三态切换全部失效、停在初始息屏态。
         // 这里逐画布按候选表探测（固定浅色一套，Dark 兜底），命中哪个切哪个；
         // 同包内命名不一致（如底/中六态、顶裸名）也逐画布处理。
-        // 首次落位倍速从上游 2.5 提到 60：初始多为息屏态，
-        // 2.5 倍仍要播 1-2 秒先暗后亮，60 倍基本无动画落位。
+        // 打开时按真机点亮的速度播息屏->锁屏过渡（倍速 1）：
+        // scene.caml 类（s5/s6/s7）没有环境循环动画，星星/标志的动
+        // 全在状态过渡里（1.3-2.5 秒），之前首次落位用 60 倍把过渡
+        // 压成几十毫秒，打开就是静止画面，和真机点亮完全不一样
+        // （2026-12-21 Nô en 实证）。immediate 只表示属性组/静态图
+        // 直接落位，状态过渡照常播。
         let stateCandidates: [String]
         switch newStage {
         case .sleep:
@@ -1089,14 +1108,17 @@ final class CamloLiveStageUIView: UIView {
         for controller in stageControllers {
             var matched = false
             for candidate in stateCandidates where controller.hasStateNamed(candidate) {
-                let stateSpeed = immediate ? 60.0 : Float(max(0.5, min(3.0, speed)))
+                let stateSpeed = immediate ? 1.0 : Float(max(0.5, min(3.0, speed)))
                 if controller.transition(toStateNamed: candidate, speed: stateSpeed) {
                     handledByStateController = true
                     matched = true
                 }
                 break
             }
-            if !matched && propertyTargets.isEmpty {
+            // 没命中状态名的画布只在打开时落一次初始态，之后切态不要
+            // 反复重申初始态——初始多为息屏态，环境动画的 speed 覆盖
+            // 会被打回息屏的 0，锁屏就静止了。
+            if !matched && propertyTargets.isEmpty && immediate {
                 controller.applyInitialStates()
             }
         }
@@ -1129,6 +1151,22 @@ final class CamloLiveStageUIView: UIView {
         }
 
         updateClockVisibilityOpacity(animated: !immediate)
+    }
+
+    /// 回前台/重新出现时重申当前态：切后台、弹分享单回来后，
+    /// 状态过渡可能停在半路、环境动画可能被系统暂停。
+    /// 只恢复容器/根层速度并重切一次当前态，不碰子层 speed——
+    /// 开花/一滑就透明那类 scrub 时间轴层 speed 本来就是 0，
+    /// 靠 timeOffset 驱动，强行改 1 会让它自己播起来。
+    func reapplyCurrentStage() {
+        guard !stageControllers.isEmpty || stillImageLayer != nil else { return }
+        if stageContainerLayer.speed == 0 {
+            stageContainerLayer.speed = 1
+        }
+        for controller in stageControllers where controller.rootLayer.speed == 0 {
+            controller.rootLayer.speed = 1
+        }
+        transition(to: currentStage, speed: 1.0, force: true)
     }
 
     /// 跟手插值：属性组包把每个属性在两态之间按进度插值（真 scrub）；

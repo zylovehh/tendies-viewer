@@ -72,6 +72,10 @@ static BOOL CamloIsSafeKeyPath(NSString *keyPath) {
             @"anchorPoint.x", @"anchorPoint.y",
             @"opacity", @"cornerRadius", @"borderWidth",
             @"zPosition", @"contentsScale",
+            // 属性组包靠 speed/timeOffset 覆盖开关环境动画
+            // （息屏 speed 0、锁屏 speed 1），不放行的话写不进去、
+            // 锁屏环境动画一直停在息屏的 0。
+            @"speed", @"timeOffset",
             @"transform.rotation", @"transform.rotation.x",
             @"transform.rotation.y", @"transform.rotation.z",
             @"transform.scale", @"transform.scale.x",

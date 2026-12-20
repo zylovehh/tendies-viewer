@@ -871,6 +871,8 @@ struct NativePreviewView: View {
     @State private var scrubDetected = false
     @State private var shareAvailable = false
     @State private var toast: String?
+    /// 回前台时 +1，舞台重申当前态防动画停在半路。
+    @State private var resumeToken = 0
     @Environment(\.scenePhase) private var scenePhase
 
     // 跟手手势状态：拖动起点态、目标态、进度、方向锁、速度采样。
@@ -1019,6 +1021,7 @@ struct NativePreviewView: View {
         }
         .onChange(of: scenePhase) { newPhase in
             if newPhase == .active {
+                resumeToken += 1
                 if currentGyroEnabled {
                     MotionTiltManager.shared.startSession(token: sessionToken)
                 }
@@ -1103,6 +1106,7 @@ struct NativePreviewView: View {
                 scrubTo: scrubTo,
                 scrubProgress: scrubProgress,
                 transitionSpeed: transitionSpeed,
+                resumeToken: resumeToken,
                 onParallaxDetected: { detected in
                     if detected != parallaxDetected {
                         parallaxDetected = detected
