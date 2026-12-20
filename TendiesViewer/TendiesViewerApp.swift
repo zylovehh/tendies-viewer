@@ -37,8 +37,21 @@ struct TendiesViewerApp: App {
 
     var body: some Scene {
         WindowGroup {
-            WebView(incomingFile: incomingFile)
-                .ignoresSafeArea(.all, edges: .all)
+            ZStack(alignment: .bottomLeading) {
+                WebView(incomingFile: incomingFile)
+                    .ignoresSafeArea(.all, edges: .all)
+                // 原生版本牌：不依赖网页，装的是哪一版一眼确认。
+                // 网页被旧缓存端出来时，这个牌子能证明原生壳已替换。
+                Text("V1.7 build 20")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(.black.opacity(0.45), in: Capsule())
+                    .padding(.leading, 10)
+                    .padding(.bottom, 10)
+                    .allowsHitTesting(false)
+            }
                 // 小屏开大字体时界面不被撑爆：字号封顶，和壁纸匣/令牌助手一致。
                 .dynamicTypeSize(.small ... .large)
                 .onOpenURL { url in
@@ -75,8 +88,8 @@ private struct VersionFile: Decodable {
 enum UpdateChecker {
     /// 本版的对外版本号（下载页/version.json 里 viewer 那节的号）。
     /// 发新版时这里和 version.json 一起 +0.1，不然新版装上还会弹“有新版本”。
-    static let localTag = "V1.6"
-    static let localNumber = 1.6
+    static let localTag = "V1.7"
+    static let localNumber = 1.7
 
     /// 下载页上的 version.json 地址。
     static let versionURL = URL(string: "https://zylovehh.github.io/win97/version.json")!

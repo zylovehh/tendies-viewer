@@ -71,6 +71,7 @@ struct WebView: UIViewRepresentable {
         // 创建后再往 config 里加 handler 对已建好的 webView 不生效，cap:// 请求
         // 就会直接失败、屏幕一直白，这就是上一版白屏的直接原因。
         config.setURLSchemeHandler(context.coordinator, forURLScheme: "cap")
+        config.setURLSchemeHandler(context.coordinator, forURLScheme: "cap20")
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         webView.navigationDelegate = context.coordinator
@@ -92,7 +93,7 @@ struct WebView: UIViewRepresentable {
         // 入口地址带版本号、请求忽略缓存，cap:// 响应也全部写了禁止缓存头。
         let buildTag = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "0"
         let loadViewer = {
-            if let url = URL(string: "cap://app/viewer.html?v=" + buildTag) {
+            if let url = URL(string: "cap20://app/viewer.html?v=" + buildTag) {
                 webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 30))
             }
         }
@@ -100,14 +101,15 @@ struct WebView: UIViewRepresentable {
         // 离线应用缓存、Service Worker 注册一并清，不然旧网页可能从
         // 这些角落被端出来（build18 真机仍是旧界面）。不动
         // localStorage / IndexedDB / Documents，项目和设置都在里面。
+        // 终极防线：入口换新协议（cap20://app），旧 origin 的
+        // HTTP/ServiceWorker/Cache Storage 缓存再也命中不了；同时把
+        // 除 localStorage/IndexedDB 外的网站数据全清。项目在
+        // Documents/Projects，不受影响。
+        var clearTypes = WKWebsiteDataStore.allWebsiteDataTypes()
+        clearTypes.remove(WKWebsiteDataTypeLocalStorage)
+        clearTypes.remove(WKWebsiteDataTypeIndexedDB)
         WKWebsiteDataStore.default().removeData(
-            ofTypes: [
-                WKWebsiteDataTypeDiskCache,
-                WKWebsiteDataTypeMemoryCache,
-                WKWebsiteDataTypeFetchCache,
-                WKWebsiteDataTypeOfflineWebApplicationCache,
-                WKWebsiteDataTypeServiceWorkerRegistrations,
-            ],
+            ofTypes: clearTypes,
             modifiedSince: .distantPast
         ) { loadViewer() }
         // 分享进来的文件由 Coordinator 转给网页：先记下 webView，再开始监听。
