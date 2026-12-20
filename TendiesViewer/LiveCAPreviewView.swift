@@ -839,7 +839,7 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
 
 // MARK: - Native CALayer Stage View
 
-private final class CamloLiveStageUIView: UIView {
+final class CamloLiveStageUIView: UIView {
     struct ParallaxTarget {
         let layer: CALayer
         let keyPath: String
@@ -1115,7 +1115,7 @@ private final class CamloLiveStageUIView: UIView {
                 }
                 // keyPath 来自包数据，走宿主白名单 + @try，非法路径跳过不崩。
                 _ = CamloCAStageController.safeSetNumberValue(
-                    value, forKeyPath: target.keyPath, onLayer: target.layer
+                    value, forKeyPath: target.keyPath, on: target.layer
                 )
             }
             CATransaction.commit()
@@ -1148,7 +1148,7 @@ private final class CamloLiveStageUIView: UIView {
             }
             let interpolated = value(for: from) + (value(for: to) - value(for: from)) * p
             _ = CamloCAStageController.safeSetNumberValue(
-                interpolated, forKeyPath: target.keyPath, onLayer: target.layer
+                interpolated, forKeyPath: target.keyPath, on: target.layer
             )
         }
         if let clockLayer {
@@ -1200,7 +1200,7 @@ private final class CamloLiveStageUIView: UIView {
                 _ = CamloCAStageController.safeSetNumberValue(
                     target.baseValue + delta,
                     forKeyPath: target.keyPath,
-                    onLayer: target.layer
+                    on: target.layer
                 )
             }
         } else if layeredBgLayer != nil || layeredFlLayer != nil || layeredFgLayer != nil {
@@ -1589,7 +1589,7 @@ private final class CamloLiveStageUIView: UIView {
             for layer in matchedLayers {
                 // 白名单外/读不到的 keyPath 整条跳过，不进 KVC 崩溃。
                 guard let currentVal = CamloCAStageController
-                    .safeNumberValue(forKeyPath: keyPath, onLayer: layer)?.doubleValue
+                    .safeNumberValue(forKeyPath: keyPath, on: layer)?.doubleValue
                 else { continue }
                 targets.append(
                     ParallaxTarget(
