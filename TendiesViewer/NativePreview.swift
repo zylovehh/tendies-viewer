@@ -503,6 +503,11 @@ private struct CRC32 {
 struct PreparedPreview {
     var descriptor: ResolvedCAPackageDescriptor
     var coverURL: URL?
+    /// 后台预加载好的画布控制器（按画布目录路径索引）。
+    /// 画布加载挪到准备阶段的后台线程：某张包加载挂死时主线程不冻，
+    /// 看门狗超时能弹出中文提示，不再黑屏无限转圈
+    /// （build21 Minecraft 真机实证）。
+    var preloadedControllers: [String: CamloCAStageController] = [:]
 }
 
 private enum PreviewPreparer {
@@ -523,9 +528,11 @@ private enum PreviewPreparer {
     static func prepare(
         projectId: String,
         name: String,
+        forceRefresh: Bool = false,
         isCancelled: () -> Bool,
         progress: (String) -> Void
     ) throws -> PreparedPreview {
+        progress("正在打开壁纸包…")
         let fm = FileManager.default
         guard let projectDir = projectDirectory(projectId: projectId) else {
             throw NativePreviewError.missingOriginal
@@ -573,12 +580,25 @@ private enum PreviewPreparer {
         let cacheDir = cacheRoot.appendingPathComponent(cacheKey, isDirectory: true)
         let markerURL = cacheDir.appendingPathComponent(".preview-complete")
 
+        if forceRefresh {
+            // 重试时清掉本项目全部旧缓存：缓存半成品/毒缓存是
+            // 加载挂死的嫌疑之一，清掉重新解一遍自愈。
+            if let items = try? fm.contentsOfDirectory(atPath: cacheRoot.path) {
+                for item in items where item.hasPrefix("\(safeId)-") {
+                    try? fm.removeItem(at: cacheRoot.appendingPathComponent(item))
+                }
+            }
+        }
         if fm.fileExists(atPath: markerURL.path),
            let descriptor = TendiesRuntimeResolver.resolveDescriptors(
                in: cacheDir, fallbackTitle: name
            ).first {
-            progress("正在打开预览…")
-            return PreparedPreview(descriptor: descriptor, coverURL: coverURL)
+            progress("正在打开画布…")
+            return PreparedPreview(
+                descriptor: descriptor,
+                coverURL: coverURL,
+                preloadedControllers: preloadControllers(for: descriptor)
+            )
         }
 
         let tempDir = cacheRoot.appendingPathComponent(
@@ -641,7 +661,35 @@ private enum PreviewPreparer {
         ).first else {
             throw NativePreviewError.noCanvasFound
         }
-        return PreparedPreview(descriptor: descriptor, coverURL: coverURL)
+        progress("正在打开画布…")
+        return PreparedPreview(
+            descriptor: descriptor,
+            coverURL: coverURL,
+            preloadedControllers: preloadControllers(for: descriptor)
+        )
+    }
+
+    /// 后台预加载各层画布。单层失败不抛错：留空让界面层按老路
+    /// 再试一次并出警告/封面，行为和以前一致。
+    private static func preloadControllers(
+        for descriptor: ResolvedCAPackageDescriptor
+    ) -> [String: CamloCAStageController] {
+        var urls: [URL] = []
+        switch descriptor.defaultVariant.renderMode {
+        case .layered(let bg, let fl, let fg):
+            urls = [bg, fl, fg].compactMap { $0 }
+        case .parameterized(let caURL):
+            urls = [caURL]
+        case .still:
+            urls = []
+        }
+        var out: [String: CamloCAStageController] = [:]
+        for url in urls {
+            if let controller = try? CamloCAStageController(packageURL: url) {
+                out[url.path] = controller
+            }
+        }
+        return out
     }
 
     private static func pruneCache(cacheRoot: URL, keeping current: URL) {
@@ -930,6 +978,7 @@ struct NativePreviewView: View {
     @State private var viewSize: CGSize = .zero
     @State private var warnings: [String] = []
     @State private var canvasLoading = false
+    @State private var canvasWatchdogToken = 0
     @State private var parallaxDetected = false
     @State private var scrubDetected = false
     @State private var shareAvailable = false
@@ -1130,6 +1179,22 @@ struct NativePreviewView: View {
                 MotionTiltManager.shared.startSession(token: sessionToken)
             }
         }
+        .onChange(of: canvasLoading) { loading in
+            // 画布上屏看门狗：25 秒还没打开就报中文错+封面，
+            // 不许无限转圈。token 防旧定时器误杀新一次加载。
+            canvasWatchdogToken += 1
+            guard loading else { return }
+            let token = canvasWatchdogToken
+            DispatchQueue.main.asyncAfter(deadline: .now() + 25) {
+                if canvasLoading && canvasWatchdogToken == token {
+                    canvasLoading = false
+                    loader.markFailed(
+                        message: "画布打开超时，这张壁纸可能和当前系统不合。点重新打开再试，或先看静态封面。",
+                        coverURL: nil
+                    )
+                }
+            }
+        }
         .onChange(of: gestureActive) { active in
             // 手势被系统取消时 onEnded 可能不来，靠 GestureState 复位兜底，
             // 防 dragY/进度残留把画面卡在半路。
@@ -1169,12 +1234,22 @@ struct NativePreviewView: View {
                     .font(.subheadline)
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
-                Button("关闭", action: onClose)
+                HStack(spacing: 12) {
+                    Button("重新打开") {
+                        loader.restart(projectId: projectId, name: name)
+                    }
                     .font(.body.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.black)
                     .padding(.horizontal, 28)
                     .padding(.vertical, 11)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .background(Color.white, in: Capsule())
+                    Button("关闭", action: onClose)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 28)
+                        .padding(.vertical, 11)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
             }
             .padding(24)
             .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 20))
@@ -1217,7 +1292,8 @@ struct NativePreviewView: View {
                 },
                 onScrubDetected: { detected in
                     scrubDetected = detected
-                }
+                },
+                preloadedControllers: prepared.preloadedControllers
             )
             .offset(y: dragY * (scrubDetected ? 0.12 : 0.32))
             .scaleEffect(1 - min(abs(dragY), 220) / 220 * 0.02)
@@ -1749,50 +1825,118 @@ final class NativePreviewLoader: ObservableObject {
 
     @Published private(set) var phase: Phase = .loading("正在准备预览…")
     private var task: Task<Void, Never>?
+    /// 代次号：取消/重试/超时都 +1，旧任务晚到的结果一律丢弃，
+    /// 防关掉又打开时旧任务把新界面改回转圈或错图。
+    private var generation = 0
+    private var watchdog: DispatchWorkItem?
 
     func start(projectId: String, name: String) {
         guard task == nil else { return }
+        begin(projectId: projectId, name: name, forceRefresh: false)
+    }
+
+    /// 失败页重试：清本项目缓存重新解包打开。
+    func restart(projectId: String, name: String) {
+        task?.cancel()
+        task = nil
+        begin(projectId: projectId, name: name, forceRefresh: true)
+    }
+
+    private func begin(projectId: String, name: String, forceRefresh: Bool) {
+        generation += 1
+        let gen = generation
+        phase = .loading("正在准备预览…")
+        armWatchdog(generation: gen, projectId: projectId)
         task = Task.detached(priority: .userInitiated) { [weak self] in
             do {
                 let prepared = try PreviewPreparer.prepare(
                     projectId: projectId,
                     name: name,
+                    forceRefresh: forceRefresh,
                     isCancelled: { Task.isCancelled }
                 ) { message in
                     DispatchQueue.main.async { [weak self] in
-                        guard let self else { return }
+                        guard let self, self.generation == gen else { return }
                         if case .loading = self.phase {
                             self.phase = .loading(message)
                         }
                     }
                 }
                 await MainActor.run { [weak self] in
-                    self?.phase = .ready(prepared)
+                    guard let self, self.generation == gen else { return }
+                    self.watchdog?.cancel()
+                    self.task = nil
+                    self.phase = .ready(prepared)
                 }
             } catch NativePreviewError.cancelled {
-                // 用户关了预览，什么都不用做。
+                // 只有真关闭（代次已变）才静默；代次没变说明取消
+                // 不是用户关的，不能停在转圈，必须报出来能重试。
+                await MainActor.run { [weak self] in
+                    guard let self, self.generation == gen else { return }
+                    self.watchdog?.cancel()
+                    self.task = nil
+                    self.phase = .failed(
+                        "预览打开被打断了，点重新打开再试。",
+                        self.coverURL(projectId: projectId)
+                    )
+                }
             } catch {
                 // 只显示咱们自己的中文错误，系统英文错误不往界面上漏。
                 let message = (error as? NativePreviewError)?.errorDescription
                     ?? "预览打开失败，包可能已损坏，重新导入一次试试。"
-                let coverCandidate = PreviewPreparer
-                    .projectDirectory(projectId: projectId)?
-                    .appendingPathComponent("thumb.jpg")
-                let coverURL = coverCandidate.flatMap {
-                    FileManager.default.fileExists(atPath: $0.path) ? $0 : nil
-                }
                 await MainActor.run { [weak self] in
-                    self?.phase = .failed(message, coverURL)
+                    guard let self, self.generation == gen else { return }
+                    self.watchdog?.cancel()
+                    self.task = nil
+                    self.phase = .failed(message, self.coverURL(projectId: projectId))
                 }
             }
         }
     }
 
+    /// 看门狗：25 秒还没打开就超时报错+封面，绝不无限转圈
+    /// （build21 Minecraft 黑屏一直加载的教训）。
+    private func armWatchdog(generation gen: Int, projectId: String) {
+        watchdog?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.generation == gen else { return }
+            if case .loading = self.phase {
+                self.generation += 1
+                self.task?.cancel()
+                self.task = nil
+                self.phase = .failed(
+                    "预览打开超时，这张壁纸加载太慢或和当前系统不合。点重新打开会清缓存再试一次。",
+                    self.coverURL(projectId: projectId)
+                )
+            }
+        }
+        watchdog = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 25, execute: work)
+    }
+
+    private func coverURL(projectId: String) -> URL? {
+        let candidate = PreviewPreparer
+            .projectDirectory(projectId: projectId)?
+            .appendingPathComponent("thumb.jpg")
+        return candidate.flatMap {
+            FileManager.default.fileExists(atPath: $0.path) ? $0 : nil
+        }
+    }
+
     func markFailed(message: String, coverURL: URL?) {
-        phase = .failed(message, coverURL)
+        watchdog?.cancel()
+        phase = .failed(message, coverURL ?? phaseCoverURL())
+    }
+
+    private func phaseCoverURL() -> URL? {
+        if case .ready(let prepared) = phase { return prepared.coverURL }
+        if case .failed(_, let cover) = phase { return cover }
+        return nil
     }
 
     func cancel() {
+        generation += 1
+        watchdog?.cancel()
         task?.cancel()
         task = nil
     }
@@ -1802,6 +1946,10 @@ final class NativePreviewLoader: ObservableObject {
 
 enum NativePreviewPresenter {
     private static weak var currentController: UIViewController?
+    /// 占锁标记：present 入口同步置位，自动开和手动点共用同一把锁，
+    /// 二次触发直接回绝，不排队二次打开。
+    private static var presenting = false
+    private static let lock = NSLock()
 
     /// 打开原生预览。reply(true) 表示预览界面已打开（包有问题会在界面里
     /// 显示中文提示 + 静态封面）；reply(false) 表示没打开（已有预览在开，
@@ -1812,8 +1960,19 @@ enum NativePreviewPresenter {
         clockSettings: NativeClockSettings = NativeClockSettings(),
         reply: @escaping (Bool, String) -> Void
     ) {
+        lock.lock()
+        if presenting {
+            lock.unlock()
+            reply(false, "原生预览已经打开了")
+            return
+        }
+        presenting = true
+        lock.unlock()
         DispatchQueue.main.async {
             guard currentController == nil else {
+                lock.lock()
+                presenting = false
+                lock.unlock()
                 reply(false, "原生预览已经打开了")
                 return
             }
@@ -1823,6 +1982,9 @@ enum NativePreviewPresenter {
                 var top = scene.windows.first(where: { $0.isKeyWindow })?
                     .rootViewController
             else {
+                lock.lock()
+                presenting = false
+                lock.unlock()
                 reply(false, "找不到能打开预览的窗口")
                 return
             }
@@ -1831,6 +1993,9 @@ enum NativePreviewPresenter {
             }
             var hosting: UIHostingController<NativePreviewView>?
             let preview = NativePreviewView(projectId: projectId, name: name, clockSettings: clockSettings) {
+                lock.lock()
+                presenting = false
+                lock.unlock()
                 hosting?.dismiss(animated: true) {
                     currentController = nil
                 }

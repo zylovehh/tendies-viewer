@@ -42,7 +42,7 @@ struct TendiesViewerApp: App {
                     .ignoresSafeArea(.all, edges: .all)
                 // 原生版本牌：不依赖网页，装的是哪一版一眼确认。
                 // 网页被旧缓存端出来时，这个牌子能证明原生壳已替换。
-                Text("V1.7 build 21")
+                Text("V1.7 build 22")
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white.opacity(0.85))
                     .padding(.horizontal, 8)

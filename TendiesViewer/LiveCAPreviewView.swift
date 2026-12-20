@@ -741,6 +741,9 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
     var onCanvasLoading: (Bool) -> Void = { _ in }
     /// 包里有没有可跟手插值的属性组。
     var onScrubDetected: (Bool) -> Void = { _ in }
+    /// 准备阶段后台预加载好的画布控制器（按路径索引），
+    /// 有就直接用，不在主线程同步加载大画布冻界面。
+    var preloadedControllers: [String: CamloCAStageController] = [:]
 
     func makeCoordinator() -> Coordinator {
         Coordinator(sessionToken: sessionToken)
@@ -775,7 +778,8 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
                 let result = uiView.loadVariant(
                     variant,
                     styleSummary: styleSummary,
-                    duoSurface: duoSurface
+                    duoSurface: duoSurface,
+                    preloadedControllers: preloadedControllers
                 )
                 let detectedParallax = !uiView.parallaxTargets.isEmpty
                 let scrubAvailable = uiView.hasPropertyTargets
@@ -931,8 +935,16 @@ final class CamloLiveStageUIView: UIView {
     func loadVariant(
         _ variant: ResolvedCAPackageVariant,
         styleSummary: ParsedPosterStyleSummary,
-        duoSurface: DuoScreenSurface = .outerCover
+        duoSurface: DuoScreenSurface = .outerCover,
+        preloadedControllers: [String: CamloCAStageController] = [:]
     ) -> (fatal: String?, warnings: [String]) {
+        // 预加载命中直接用；没命中（预加载失败）按老路现场加载。
+        func makeController(_ url: URL) throws -> CamloCAStageController {
+            if let preloaded = preloadedControllers[url.path] {
+                return preloaded
+            }
+            return try CamloCAStageController(packageURL: url)
+        }
         teardown()
         activeDuoSurface = duoSurface
         duoVariantActive = false
@@ -949,7 +961,7 @@ final class CamloLiveStageUIView: UIView {
                 break
             }
             do {
-                let stage = try CamloCAStageController(packageURL: caURL)
+                let stage = try makeController(caURL)
                 stageControllers.append(stage)
                 isFlipped = stage.isGeometryFlipped
                 docSize = sanitizedSize(stage.documentSize)
@@ -976,7 +988,7 @@ final class CamloLiveStageUIView: UIView {
             }
             if let bgURL {
                 do {
-                    let bg = try CamloCAStageController(packageURL: bgURL)
+                    let bg = try makeController(bgURL)
                     stageControllers.append(bg)
                     primaryDocSize = bg.documentSize
                     primaryFlipped = bg.isGeometryFlipped
@@ -1005,7 +1017,7 @@ final class CamloLiveStageUIView: UIView {
 
             if let flURL {
                 do {
-                    let fl = try CamloCAStageController(packageURL: flURL)
+                    let fl = try makeController(flURL)
                     stageControllers.append(fl)
                     fl.rootLayer.zPosition = 20
                     stageContainerLayer.addSublayer(fl.rootLayer)
@@ -1017,7 +1029,7 @@ final class CamloLiveStageUIView: UIView {
             }
             if let fgURL {
                 do {
-                    let fg = try CamloCAStageController(packageURL: fgURL)
+                    let fg = try makeController(fgURL)
                     stageControllers.append(fg)
                     fg.rootLayer.zPosition = 30
                     stageContainerLayer.addSublayer(fg.rootLayer)
