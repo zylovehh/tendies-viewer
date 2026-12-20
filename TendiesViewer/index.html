@@ -699,7 +699,7 @@ async function exportTendies(){
       const a=document.createElement('a'); a.href=URL.createObjectURL(out); a.download=name+'.tendies'; a.click();
     }
     setTimeout(()=>URL.revokeObjectURL(a.href),5000);
-    msg.textContent='已导出 '+name+'.tendies（'+($('gyro').checked?'视差模式':'分层模式')+'），请传到 iPhone 用 Pocket Poster / Nugget 导入，真机上验证三态和动画。';
+    msg.textContent='已导出 '+name+'.tendies（'+($('gyro').checked?'视差模式':'分层模式')+'），请传到 iPhone 导入，真机上验证三态和动画。';
   }catch(err){ $('msg').textContent='导出失败：'+(err&&err.message?err.message:err)+'。请刷新后重试。'; }
 }
 $('exportBtn').addEventListener('click', exportTendies);

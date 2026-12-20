@@ -9,6 +9,11 @@
 /* Begin PBXBuildFile section */
 		A1B2C3D4E5F600000000000D /* TendiesViewerApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6000000000007 /* TendiesViewerApp.swift */; };
 		A1B2C3D4E5F600000000000E /* WebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6000000000008 /* WebView.swift */; };
+		A1B2C3D4E5F6000000000040 /* NativePreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6000000000042 /* NativePreview.swift */; };
+		A1B2C3D4E5F6000000000046 /* LiveCAPreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6000000000047 /* LiveCAPreviewView.swift */; };
+		A1B2C3D4E5F6000000000041 /* CAPackageHost.m in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6000000000044 /* CAPackageHost.m */; };
+		A1B2C3D4E5F6000000000048 /* MotionTiltManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6000000000049 /* MotionTiltManager.swift */; };
+		A1B2C3D4E5F6000000000050 /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6000000000051 /* LICENSE */; };
 		A1B2C3D4E5F600000000000F /* index.html in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6000000000009 /* index.html */; };
 		A1B2C3D4E5F6000000000010 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F600000000000A /* Assets.xcassets */; };
 		A1B2C3D4E5F6000000000011 /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F600000000000C /* WebKit.framework */; };
@@ -20,6 +25,13 @@
 /* Begin PBXFileReference section */
 		A1B2C3D4E5F6000000000007 /* TendiesViewerApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TendiesViewerApp.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F6000000000008 /* WebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebView.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6000000000042 /* NativePreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePreview.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6000000000047 /* LiveCAPreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveCAPreviewView.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6000000000043 /* CAPackageHost.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CAPackageHost.h; sourceTree = "<group>"; };
+		A1B2C3D4E5F6000000000044 /* CAPackageHost.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = CAPackageHost.m; sourceTree = "<group>"; };
+		A1B2C3D4E5F6000000000045 /* TendiesViewer-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "TendiesViewer-Bridging-Header.h"; sourceTree = "<group>"; };
+		A1B2C3D4E5F6000000000049 /* MotionTiltManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotionTiltManager.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F6000000000051 /* LICENSE */ = {isa = PBXFileReference; lastKnownFileType = text; name = LICENSE; path = ../LICENSE; sourceTree = "<group>"; };
 		A1B2C3D4E5F6000000000009 /* index.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = index.html; sourceTree = "<group>"; };
 		A1B2C3D4E5F6000000000022 /* jszip.min.js */ = {isa = PBXFileReference; lastKnownFileType = text.javascript; path = jszip.min.js; sourceTree = "<group>"; };
 		A1B2C3D4E5F6000000000024 /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
@@ -55,6 +67,13 @@
 			children = (
 				A1B2C3D4E5F6000000000007 /* TendiesViewerApp.swift */,
 				A1B2C3D4E5F6000000000008 /* WebView.swift */,
+				A1B2C3D4E5F6000000000042 /* NativePreview.swift */,
+				A1B2C3D4E5F6000000000047 /* LiveCAPreviewView.swift */,
+				A1B2C3D4E5F6000000000043 /* CAPackageHost.h */,
+				A1B2C3D4E5F6000000000044 /* CAPackageHost.m */,
+				A1B2C3D4E5F6000000000045 /* TendiesViewer-Bridging-Header.h */,
+				A1B2C3D4E5F6000000000049 /* MotionTiltManager.swift */,
+				A1B2C3D4E5F6000000000051 /* LICENSE */,
 				A1B2C3D4E5F6000000000009 /* index.html */,
 				A1B2C3D4E5F6000000000022 /* jszip.min.js */,
 				A1B2C3D4E5F6000000000024 /* LaunchScreen.storyboard */,
@@ -135,6 +154,7 @@
 				A1B2C3D4E5F6000000000023 /* LaunchScreen.storyboard in Resources */,
 				A1B2C3D4E5F6000000000010 /* Assets.xcassets in Resources */,
 				A1B2C3D4E5F6000000000030 /* caplayground in Resources */,
+				A1B2C3D4E5F6000000000050 /* LICENSE in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -147,6 +167,10 @@
 			files = (
 				A1B2C3D4E5F600000000000D /* TendiesViewerApp.swift in Sources */,
 				A1B2C3D4E5F600000000000E /* WebView.swift in Sources */,
+				A1B2C3D4E5F6000000000040 /* NativePreview.swift in Sources */,
+				A1B2C3D4E5F6000000000046 /* LiveCAPreviewView.swift in Sources */,
+				A1B2C3D4E5F6000000000041 /* CAPackageHost.m in Sources */,
+				A1B2C3D4E5F6000000000048 /* MotionTiltManager.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -167,12 +191,12 @@
 				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
 				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 16;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				GCC_C_LANGUAGE_STANDARD = gnu17;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LOCALIZATION_PREFS = "";
-				MARKETING_VERSION = 1.1;
+				MARKETING_VERSION = 1.6;
 				MTL_ENABLE_DEBUG_INFO = YES;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -199,12 +223,12 @@
 				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 16;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				GCC_C_LANGUAGE_STANDARD = gnu17;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LOCALIZATION_PREFS = "";
-				MARKETING_VERSION = 1.1;
+				MARKETING_VERSION = 1.6;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				SDKROOT = iphoneos;
@@ -227,6 +251,9 @@
 					"@executable_path/Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.tendies.viewer;
+				CURRENT_PROJECT_VERSION = 16;
+				MARKETING_VERSION = 1.6;
+				SWIFT_OBJC_BRIDGING_HEADER = "TendiesViewer/TendiesViewer-Bridging-Header.h";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMBED_LIBRARIES_WITH_INSTALL = YES;
 				SWIFT_VERSION = 5.0;
@@ -246,6 +273,9 @@
 					"@executable_path/Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.tendies.viewer;
+				CURRENT_PROJECT_VERSION = 16;
+				MARKETING_VERSION = 1.6;
+				SWIFT_OBJC_BRIDGING_HEADER = "TendiesViewer/TendiesViewer-Bridging-Header.h";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMBED_LIBRARIES_WITH_INSTALL = YES;
 				SWIFT_VERSION = 5.0;

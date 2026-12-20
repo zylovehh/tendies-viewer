@@ -39,6 +39,8 @@ struct TendiesViewerApp: App {
         WindowGroup {
             WebView(incomingFile: incomingFile)
                 .ignoresSafeArea(.all, edges: .all)
+                // 小屏开大字体时界面不被撑爆：字号封顶，和壁纸匣/令牌助手一致。
+                .dynamicTypeSize(.small ... .large)
                 .onOpenURL { url in
                     incomingFile.handleIncomingURL(url)
                 }
@@ -73,8 +75,8 @@ private struct VersionFile: Decodable {
 enum UpdateChecker {
     /// 本版的对外版本号（下载页/version.json 里 viewer 那节的号）。
     /// 发新版时这里和 version.json 一起 +0.1，不然新版装上还会弹“有新版本”。
-    static let localTag = "V1.5"
-    static let localNumber = 1.5
+    static let localTag = "V1.6"
+    static let localNumber = 1.6
 
     /// 下载页上的 version.json 地址。
     static let versionURL = URL(string: "https://zylovehh.github.io/win97/version.json")!

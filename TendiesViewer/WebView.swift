@@ -14,7 +14,7 @@ import Combine
 // 2. 导出下载（旧路径，保留）：WKWebView 默认不支持 blob 下载，不拦截就会悄悄失败。
 //    下面用 WKNavigationDelegate + WKDownloadDelegate 接管：未知 MIME 类型走
 //    .download，下载完成存到临时目录，再弹系统分享单（UIActivityViewController），
-//    用户可存到“文件”、隔空投送、或直接用 Pocket Poster / Nugget 打开。
+//    用户可存到“文件”、隔空投送、或直接用别的壁纸工具打开。
 //    网页内原有导出逻辑（JSZip 打包 .tendies、生成 blob、触发下载）原样保留，
 //    这里只是把浏览器做不了的那一步在原生层补上，不是假按钮。
 // 3. 导出消息桥（新路径，tendiesExport）：网页侧导出后会尝试
@@ -65,6 +65,7 @@ struct WebView: UIViewRepresentable {
         config.userContentController.add(context.coordinator, name: "tendiesExport")
         config.userContentController.add(context.coordinator, name: "tendiesLocal")
         config.userContentController.add(context.coordinator, name: "tendiesShare")
+        config.userContentController.add(context.coordinator, name: "tendiesNativePreview")
 
         // cap 协议必须在 WKWebView 创建前注册：WKWebView 创建时拷贝配置，
         // 创建后再往 config 里加 handler 对已建好的 webView 不生效，cap:// 请求
@@ -456,7 +457,7 @@ struct WebView: UIViewRepresentable {
         // 假设 B：块按 index 排序拼包，同一 index 重复发只保留第一次收到的（去重），
         //   拼包时 index 必须连续（0..<total 或 0...lastIndex），缺块即报错不拼包。
         // 假设 C：拼好的数据就是 .tendies 文件本身，可能是 zip 格式（文件头 PK\x03\x04），
-        //   也可能是 WALLIVE1 加密包（文件头 "WALLIVE1"，网页侧导出时加密）；两种都放行，
+        //   也可能是加密包（文件头是加密包魔数，网页侧导出时加密）；两种都放行，
         //   不是这两种头的数据会被当作导出失败处理，不会直接拿去分享。
         // 假设 D："start" 表示一次新导出开始，会丢弃同 id 未完成旧传输；"error" 带
         //   message 字段时直接弹中文提示并丢弃该传输；"complete" 且 data 为完整
@@ -511,6 +512,8 @@ struct WebView: UIViewRepresentable {
                     self?.handleTendiesLocal(message.body, webView: message.webView)
                 } else if message.name == "tendiesShare" {
                     self?.handleTendiesShare(message.body)
+                } else if message.name == "tendiesNativePreview" {
+                    self?.handleTendiesNativePreview(message.body, webView: message.webView)
                 } else {
                     self?.handleTendiesExport(message.body)
                 }
@@ -823,17 +826,17 @@ struct WebView: UIViewRepresentable {
                 }
                 assembled.append(chunk)
             }
-            // .tendies 可以是 zip 包（文件头 PK\x03\x04），也可以是 WALLIVE1 加密包
-            // （文件头 "WALLIVE1"，网页侧导出时加密）；两种都放行，不是这两种
+            // .tendies 可以是 zip 包（文件头 PK\x03\x04），也可以是加密包
+            // （文件头是加密包魔数，网页侧导出时加密）；两种都放行，不是这两种
             // 才当失败处理，不要把一包坏数据拿去分享给用户装机。
             // 预览视频是 MP4（第 4-8 字节是 "ftyp"），也放行。
             let zipMagic: [UInt8] = [0x50, 0x4B, 0x03, 0x04]
-            let wallive1Magic: [UInt8] = [0x57, 0x41, 0x4C, 0x4C, 0x49, 0x56, 0x45, 0x31]
+            let sealedMagic: [UInt8] = [0x57, 0x41, 0x4C, 0x4C, 0x49, 0x56, 0x45, 0x31]
             let ftypMagic: [UInt8] = [0x66, 0x74, 0x79, 0x70]
             let isZip = assembled.count >= 4 && Array(assembled.prefix(4)) == zipMagic
-            let isWallive1 = assembled.count >= 8 && Array(assembled.prefix(8)) == wallive1Magic
+            let isSealed = assembled.count >= 8 && Array(assembled.prefix(8)) == sealedMagic
             let isMp4 = assembled.count >= 8 && Array(assembled[4..<8]) == ftypMagic
-            guard isZip || isWallive1 || isMp4 else {
+            guard isZip || isSealed || isMp4 else {
                 showBridgeError("导出的数据不是有效的壁纸包或视频，请再点一次。")
                 replyExportResult(id: transfer.id, ok: false, message: "数据不是有效的壁纸包或视频")
                 return
@@ -1025,6 +1028,60 @@ struct WebView: UIViewRepresentable {
                 }
             }
             present(sheet)
+        }
+
+        // MARK: - 原生真机预览（tendiesNativePreview）：网页点“原生预览”时
+        // 发 {projectId, name} 过来，原生全屏盖一层真机式预览（见 NativePreview.swift），
+        // 关闭后回到网页、状态不丢。结果回写网页：
+        // window.__tendiesNativePreviewResult(projectId, ok, message)，
+        // ok=true 只表示预览界面已打开，包有问题会在预览里显示中文提示 + 静态封面。
+        private func handleTendiesNativePreview(_ body: Any, webView: WKWebView?) {
+            guard let dict = body as? [String: Any],
+                  let projectId = dict["projectId"] as? String else {
+                replyNativePreview(webView: webView, projectId: "", ok: false, message: "没有收到项目号")
+                return
+            }
+            let name = dict["name"] as? String ?? ""
+            let safeProject = projectId.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+            guard !safeProject.isEmpty else {
+                replyNativePreview(webView: webView, projectId: projectId, ok: false, message: "项目号不对")
+                return
+            }
+            // 时钟设置和网页共用一套：打开前读网页 localStorage 里的
+            // 颜色/粗细/透明度/拉长/字体/模式/上下位置，传给原生玻璃时钟，
+            // 设置不丢。读不到就用默认值，不拦打开预览。
+            let clockJS = """
+            (() => { try {
+              const g = (k) => localStorage.getItem(k);
+              const n = (k) => { const v = parseFloat(g(k)); return isNaN(v) ? null : v; };
+              return { color: g('caplay_viewer_clock_color'), weight: n('caplay_viewer_clock_weight'),
+                opacity: n('caplay_viewer_clock_opacity'), stretch: n('caplay_viewer_clock_stretch'),
+                style: g('caplay_viewer_clock_style'), mode: g('caplay_viewer_clock_mode'),
+                y: n('caplay_viewer_clock_y') };
+            } catch (e) { return null; } })()
+            """
+            let openPreview: (NativeClockSettings) -> Void = { [weak self, weak webView] settings in
+                NativePreviewPresenter.present(projectId: safeProject, name: name, clockSettings: settings) { ok, message in
+                    self?.replyNativePreview(webView: webView, projectId: safeProject, ok: ok, message: message)
+                }
+            }
+            if let webView {
+                webView.evaluateJavaScript(clockJS) { result, _ in
+                    openPreview(NativeClockSettings.from(dict: result as? [String: Any]))
+                }
+            } else {
+                openPreview(NativeClockSettings())
+            }
+        }
+
+        private func replyNativePreview(webView: WKWebView?, projectId: String, ok: Bool, message: String) {
+            guard let webView = webView else { return }
+            let safeId = jsStringEscaped(projectId)
+            let safeMessage = jsStringEscaped(message)
+            webView.evaluateJavaScript(
+                "window.__tendiesNativePreviewResult && window.__tendiesNativePreviewResult('\(safeId)', \(ok ? "true" : "false"), '\(safeMessage)')",
+                completionHandler: nil
+            )
         }
 
         private func showBridgeError(_ message: String) {
