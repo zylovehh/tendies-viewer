@@ -739,6 +739,8 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
     var onLoadWarnings: ([String]) -> Void = { _ in }
     /// 大包同步加载前先报加载态，界面先画出加载提示再真加载。
     var onCanvasLoading: (Bool) -> Void = { _ in }
+    var onCanvasProgress: (String) -> Void = { _ in }
+    var coverURL: URL? = nil
     /// 包里有没有可跟手插值的属性组。
     var onScrubDetected: (Bool) -> Void = { _ in }
     /// 准备阶段后台预加载好的画布控制器（按路径索引），
@@ -769,7 +771,44 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
             let variant = descriptor.variant(nightMode: nightMode)
             let styleSummary = descriptor.styleSummary
             DispatchQueue.main.async { onCanvasLoading(true) }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak uiView, weak coordinator] in
+            // build23：画布逐层在主线程分片加载，每层之间让一帧给界面
+            // 画封面/进度、响应关闭。私有引擎后台加载会挂（build22 实证），
+            // 主线程整包同步加载又冻界面；分片是两头都能走的路。
+            var canvasURLs: [(String, URL)] = []
+            switch variant.renderMode {
+            case .layered(let bg, let fl, let fg):
+                if let bg { canvasURLs.append(("底图", bg)) }
+                if let fl { canvasURLs.append(("中层", fl)) }
+                if let fg { canvasURLs.append(("顶层", fg)) }
+            case .parameterized(let caURL):
+                canvasURLs.append(("画布", caURL))
+            case .still:
+                break
+            }
+            var loaded: [String: CamloCAStageController] = preloadedControllers
+            func loadNext(_ index: Int) {
+                guard !coordinator.cancelled, coordinator.loadedKey == key else {
+                    onCanvasLoading(false)
+                    return
+                }
+                if index < canvasURLs.count {
+                    let (label, url) = canvasURLs[index]
+                    onCanvasProgress("正在打开\(label)画布…（\(index + 1)/\(canvasURLs.count)）")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+                        guard !coordinator.cancelled, coordinator.loadedKey == key else {
+                            onCanvasLoading(false)
+                            return
+                        }
+                        if loaded[url.path] == nil,
+                           let controller = try? CamloCAStageController(packageURL: url) {
+                            loaded[url.path] = controller
+                        }
+                        loadNext(index + 1)
+                    }
+                    return
+                }
+                onCanvasProgress("正在组装画面…")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak uiView, weak coordinator] in
                 guard let uiView, let coordinator,
                       !coordinator.cancelled,
                       coordinator.loadedKey == key else {
@@ -779,7 +818,7 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
                     variant,
                     styleSummary: styleSummary,
                     duoSurface: duoSurface,
-                    preloadedControllers: preloadedControllers
+                    preloadedControllers: loaded
                 )
                 let detectedParallax = !uiView.parallaxTargets.isEmpty
                 let scrubAvailable = uiView.hasPropertyTargets
@@ -797,7 +836,9 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
                 onLoadWarnings(result.warnings)
                 onLoadError(result.fatal)
                 onCanvasLoading(false)
+                }
             }
+            loadNext(0)
             return
         }
         uiView.setGyroEnabled(gyroEnabled)

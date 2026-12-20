@@ -503,10 +503,10 @@ private struct CRC32 {
 struct PreparedPreview {
     var descriptor: ResolvedCAPackageDescriptor
     var coverURL: URL?
-    /// 后台预加载好的画布控制器（按画布目录路径索引）。
-    /// 画布加载挪到准备阶段的后台线程：某张包加载挂死时主线程不冻，
-    /// 看门狗超时能弹出中文提示，不再黑屏无限转圈
-    /// （build21 Minecraft 真机实证）。
+    /// 画布控制器（按画布目录路径索引），准备阶段不再预加载：
+    /// build22 把 CAPackage 加载挪后台线程，Minecraft 真机仍加载不出，
+    /// 私有引擎大概率只能在主线程加载、后台会挂。build23 改主线程
+    /// 分片逐层加载（见 CAPackageCanvasHostView），先出封面和进度。
     var preloadedControllers: [String: CamloCAStageController] = [:]
 }
 
@@ -594,11 +594,7 @@ private enum PreviewPreparer {
                in: cacheDir, fallbackTitle: name
            ).first {
             progress("正在打开画布…")
-            return PreparedPreview(
-                descriptor: descriptor,
-                coverURL: coverURL,
-                preloadedControllers: preloadControllers(for: descriptor)
-            )
+            return PreparedPreview(descriptor: descriptor, coverURL: coverURL)
         }
 
         let tempDir = cacheRoot.appendingPathComponent(
@@ -662,34 +658,7 @@ private enum PreviewPreparer {
             throw NativePreviewError.noCanvasFound
         }
         progress("正在打开画布…")
-        return PreparedPreview(
-            descriptor: descriptor,
-            coverURL: coverURL,
-            preloadedControllers: preloadControllers(for: descriptor)
-        )
-    }
-
-    /// 后台预加载各层画布。单层失败不抛错：留空让界面层按老路
-    /// 再试一次并出警告/封面，行为和以前一致。
-    private static func preloadControllers(
-        for descriptor: ResolvedCAPackageDescriptor
-    ) -> [String: CamloCAStageController] {
-        var urls: [URL] = []
-        switch descriptor.defaultVariant.renderMode {
-        case .layered(let bg, let fl, let fg):
-            urls = [bg, fl, fg].compactMap { $0 }
-        case .parameterized(let caURL):
-            urls = [caURL]
-        case .still:
-            urls = []
-        }
-        var out: [String: CamloCAStageController] = [:]
-        for url in urls {
-            if let controller = try? CamloCAStageController(packageURL: url) {
-                out[url.path] = controller
-            }
-        }
-        return out
+        return PreparedPreview(descriptor: descriptor, coverURL: coverURL)
     }
 
     private static func pruneCache(cacheRoot: URL, keeping current: URL) {
@@ -978,6 +947,7 @@ struct NativePreviewView: View {
     @State private var viewSize: CGSize = .zero
     @State private var warnings: [String] = []
     @State private var canvasLoading = false
+    @State private var canvasProgress = "正在打开画布…"
     @State private var canvasWatchdogToken = 0
     @State private var parallaxDetected = false
     @State private var scrubDetected = false
@@ -1180,12 +1150,12 @@ struct NativePreviewView: View {
             }
         }
         .onChange(of: canvasLoading) { loading in
-            // 画布上屏看门狗：25 秒还没打开就报中文错+封面，
+            // 画布上屏看门狗：90 秒还没打开（分片加载逐层报进度，慢包给足时间）就报中文错+封面，
             // 不许无限转圈。token 防旧定时器误杀新一次加载。
             canvasWatchdogToken += 1
             guard loading else { return }
             let token = canvasWatchdogToken
-            DispatchQueue.main.asyncAfter(deadline: .now() + 25) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 90) {
                 if canvasLoading && canvasWatchdogToken == token {
                     canvasLoading = false
                     loader.markFailed(
@@ -1290,6 +1260,10 @@ struct NativePreviewView: View {
                 onCanvasLoading: { loading in
                     canvasLoading = loading
                 },
+                onCanvasProgress: { text in
+                    canvasProgress = text
+                },
+                coverURL: prepared.coverURL,
                 onScrubDetected: { detected in
                     scrubDetected = detected
                 },
@@ -1321,7 +1295,17 @@ struct NativePreviewView: View {
                 .allowsHitTesting(false)
 
             if canvasLoading {
-                loadingView(message: "正在打开画布…")
+                // 加载中先铺静态封面，不黑屏；进度逐层报，右上叉号可取消返回。
+                ZStack {
+                    if let coverURL = prepared.coverURL,
+                       let data = try? Data(contentsOf: coverURL),
+                       let image = UIImage(data: data) {
+                        Image(uiImage: image).resizable().scaledToFill().ignoresSafeArea()
+                    }
+                    Color.black.opacity(0.45)
+                    loadingView(message: canvasProgress)
+                }
+                .allowsHitTesting(false)
             }
 
             // 锁屏壳 + 主屏壳，尺寸照真机量测（440×956 基准，scale 随宽缩放）：
