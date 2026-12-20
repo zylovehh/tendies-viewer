@@ -107,7 +107,7 @@ struct WebView: UIViewRepresentable {
         // Documents/Projects，不受影响。
         var clearTypes = WKWebsiteDataStore.allWebsiteDataTypes()
         clearTypes.remove(WKWebsiteDataTypeLocalStorage)
-        clearTypes.remove(WKWebsiteDataTypeIndexedDB)
+        clearTypes.remove(WKWebsiteDataTypeIndexedDBDatabases)
         WKWebsiteDataStore.default().removeData(
             ofTypes: clearTypes,
             modifiedSince: .distantPast
