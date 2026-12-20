@@ -712,21 +712,25 @@ enum NativePreviewClockText {
 
 struct NativeClockSettings {
     var colorHex: String = "#ffffff"
-    var weight: Double = 700
+    var weight: Double = 600
     var opacity: Double = 1
     var stretch: Double = 1
-    var styleId: String = "rounded"
+    var styleId: String = "default"
     var solid: Bool = false
     var yOffset: Double = 0
 
     static func from(dict: [String: Any]?) -> NativeClockSettings {
         var out = NativeClockSettings()
         guard let dict else { return out }
-        if let v = dict["color"] as? String, !v.isEmpty { out.colorHex = v }
+        if let v = dict["color"] as? String, !v.isEmpty {
+            out.colorHex = v.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+        }
         if let v = (dict["weight"] as? NSNumber)?.doubleValue { out.weight = min(max(v, 100), 900) }
         if let v = (dict["opacity"] as? NSNumber)?.doubleValue { out.opacity = min(max(v, 0.3), 1) }
         if let v = (dict["stretch"] as? NSNumber)?.doubleValue { out.stretch = min(max(v, 0.7), 3.2) }
-        if let v = dict["style"] as? String, !v.isEmpty { out.styleId = v }
+        if let v = dict["style"] as? String, !v.isEmpty {
+            out.styleId = v.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+        }
         if let v = dict["mode"] as? String { out.solid = (v == "solid") }
         if let v = (dict["y"] as? NSNumber)?.doubleValue { out.yOffset = v }
         return out
@@ -747,8 +751,22 @@ struct NativeClockSettings {
         switch styleId {
         case "serif": return .serif
         case "mono": return .monospaced
-        case "default", "heavy", "condensed": return .default
-        default: return .rounded
+        case "rounded": return .rounded
+        // 默认体照真机时钟（系统默认无衬线，不是圆体）。
+        default: return .default
+        }
+    }
+
+    var uiFontWeight: UIFont.Weight {
+        switch weight {
+        case ..<250: return .thin
+        case ..<350: return .light
+        case ..<450: return .regular
+        case ..<550: return .medium
+        case ..<650: return .semibold
+        case ..<750: return .bold
+        case ..<850: return .heavy
+        default: return .black
         }
     }
 
@@ -766,21 +784,24 @@ struct NativeClockSettings {
     }
 }
 
-// MARK: - 系统原生液态玻璃时钟（iOS 26+）
+// MARK: - 液态玻璃时钟（字形玻璃，不是底板）
 //
-// 哥哥 2026-12-21 定：时钟用苹果系统原生液态玻璃，不用网页/CSS 模拟。
-// 做法：日期和时间文字本身套系统 glassEffect（.clear 清透档），
-// 玻璃的折射、高光、明暗自适应全由系统算，套在原生预览画面上。
+// 照真机锁屏量测对齐（440×956 基准）：日期字顶距屏顶约 68pt、
+// 数字字顶约 97pt，数字字号约 128pt、粗细 600、默认体，小时补零。
+// 玻璃就是字形本身：渐变裁到字形上（上沿亮、中间半透透出壁纸、
+// 下沿回光）+ 折射暗边 + 镜面高光，和网页预览同一套停靠点。
+// 以前用 glassEffect 套带边距的文字，出来是字后面一块圆角玻璃板，
+// 真机没有这块板，已去掉。日期照真机是实字，不套玻璃。
 // 设置共存：颜色做玻璃色调 + 字色，粗细/字体照设置，透明度走整体
-// 不透明度，拉长只竖向拉时间数字（日期固定，照系统），上下位置照设置；
-// 实线模式不套玻璃、纯色字。iOS 26 以下没有系统玻璃，调用方保留
-// 原烘焙时钟兜底（见 readyView 的 showClock 开关）。
-// 取舍：玻璃时钟是视图层，盖在整张画面上，深景人物层不再压住时钟；
-// 换来的是真系统玻璃质感。深景压时钟在网页预览里仍保留。
+// 不透明度，拉长只竖向拉时间数字（顶不动，日期固定），上下照设置；
+// 实线模式纯色字。iOS 26 以下调用方保留原烘焙时钟兜底。
+// 取舍：玻璃时钟是视图层盖在画面上，深景人物层不再压住时钟；
+// 深景压时钟在网页预览里仍保留。
 
 struct NativeGlassClockView: View {
     var settings: NativeClockSettings
-    /// 时钟整体显隐程度 0...1（锁屏 1、息屏 0.58、解锁 0，跟手插值由调用方算）
+    /// 时钟整体显隐程度 0...1（锁屏/解锁 1、息屏 0.58，跟手插值由调用方算；
+    /// 解锁时整卡上滑带走，不靠淡出）
     var visibility: CGFloat
     /// 预览框宽（pt），字号按 390 基准缩放，iPad 横屏不粗糙放大
     var frameWidth: CGFloat
@@ -789,22 +810,36 @@ struct NativeGlassClockView: View {
     private let minuteTimer = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
 
     private var scale: CGFloat { min(max(frameWidth / 390, 0.72), 1.35) }
+    private var dateSize: CGFloat { 17 * scale }
+    private var timeSize: CGFloat { 114 * scale }
+
+    /// 字形顶到文字框顶的距离：行高留白一半 + 上伸部到大写字母顶。
+    /// 拿系统字体量测算，时钟位置才能对到真机的字顶，而不是框顶。
+    private func glyphTopInset(size: CGFloat, weight: UIFont.Weight) -> CGFloat {
+        let font = UIFont.systemFont(ofSize: size, weight: weight)
+        let halfLeading = (font.lineHeight - (font.ascender - font.descender)) / 2
+        return halfLeading + (font.ascender - font.capHeight)
+    }
 
     var body: some View {
-        VStack(spacing: 2 * scale) {
-            glassText(
-                NativePreviewClockText.dateString(now: now),
-                size: 17 * scale,
-                weight: .semibold
-            )
-            glassText(
-                NativePreviewClockText.timeString(now: now),
-                size: 104 * scale,
-                weight: settings.fontWeight
-            )
-            // 拉长只拉时间数字：竖向缩放、顶不动，日期固定（照系统）
-            .scaleEffect(x: 1, y: settings.stretch, anchor: .top)
-            .frame(height: 112 * scale * settings.stretch, alignment: .top)
+        VStack(spacing: 0) {
+            // 日期：实字，字顶对齐容器顶（调用方垫 60×scale，440 宽时约 68pt）。
+            Text(NativePreviewClockText.dateString(now: now))
+                .font(.system(size: dateSize, weight: .semibold, design: settings.fontDesign))
+                .tracking(0.3)
+                .lineLimit(1)
+                .fixedSize()
+                .foregroundStyle(settings.color)
+                .shadow(color: .black.opacity(0.3), radius: dateSize * 0.06, y: dateSize * 0.02)
+                .offset(y: -glyphTopInset(size: dateSize, weight: .semibold))
+                .frame(height: 24 * scale, alignment: .top)
+            // 时间：字形玻璃。字顶在日期字顶下方 26×scale（440 宽时
+            // 68→97pt）；拉长只拉字形、顶不动，所以偏移里扣掉拉长后的留白。
+            glassTimeText
+                .scaleEffect(x: 1, y: settings.stretch, anchor: .top)
+                .offset(y: 2 * scale
+                    - glyphTopInset(size: timeSize, weight: settings.uiFontWeight) * settings.stretch)
+                .frame(height: 88 * scale * settings.stretch, alignment: .top)
         }
         .opacity(Double(visibility) * settings.opacity)
         .offset(y: settings.yOffset * scale)
@@ -819,31 +854,56 @@ struct NativeGlassClockView: View {
     }
 
     @ViewBuilder
-    private func glassText(_ text: String, size: CGFloat, weight: Font.Weight) -> some View {
-        let label = Text(text)
-            .font(.system(size: size, weight: weight, design: settings.fontDesign))
-            .tracking(size > 40 ? -size * 0.02 : 0.3)
+    private var glassTimeText: some View {
+        let label = Text(NativePreviewClockText.timeString(now: now))
+            .font(.system(size: timeSize, weight: settings.fontWeight, design: settings.fontDesign))
+            .tracking(-timeSize * 0.02)
             .lineLimit(1)
             .fixedSize()
         if settings.solid {
             label
                 .foregroundStyle(settings.color)
-                .shadow(color: .black.opacity(0.3), radius: size * 0.06, y: size * 0.02)
-        } else if #available(iOS 26.0, *) {
-            // 系统原生液态玻璃：清透档 + 用户颜色做色调。
-            // 字色压低不透明度让玻璃折射透出来，边缘高光由系统给。
-            label
-                .foregroundStyle(settings.color.opacity(0.92))
-                .padding(.horizontal, size * 0.16)
-                .padding(.vertical, size * 0.05)
-                .glassEffect(
-                    .clear.tint(settings.color.opacity(0.18)),
-                    in: RoundedRectangle(cornerRadius: size * 0.32, style: .continuous)
-                )
+                .shadow(color: .black.opacity(0.3), radius: timeSize * 0.06, y: timeSize * 0.02)
         } else {
-            label
-                .foregroundStyle(settings.color)
-                .shadow(color: .black.opacity(0.3), radius: size * 0.06, y: size * 0.02)
+            // 字形玻璃四层：折射暗边 / 玻璃字身渐变 / 上沿镜面 / 下沿回光。
+            // 停靠点和网页 clock-glass 同一套，字身半透、壁纸透得出来。
+            ZStack {
+                label
+                    .foregroundStyle(Color.black.opacity(0.38))
+                    .offset(y: timeSize * 0.022)
+                    .blur(radius: timeSize * 0.018)
+                label
+                    .foregroundStyle(LinearGradient(
+                        stops: [
+                            .init(color: settings.color.opacity(0.88), location: 0),
+                            .init(color: settings.color.opacity(0.66), location: 0.1),
+                            .init(color: settings.color.opacity(0.45), location: 0.3),
+                            .init(color: settings.color.opacity(0.38), location: 0.55),
+                            .init(color: settings.color.opacity(0.48), location: 0.82),
+                            .init(color: settings.color.opacity(0.7), location: 1),
+                        ],
+                        startPoint: .top, endPoint: .bottom
+                    ))
+                label
+                    .foregroundStyle(LinearGradient(
+                        stops: [
+                            .init(color: .white.opacity(0.75), location: 0),
+                            .init(color: .white.opacity(0.28), location: 0.14),
+                            .init(color: .white.opacity(0), location: 0.32),
+                        ],
+                        startPoint: .top, endPoint: .bottom
+                    ))
+                label
+                    .foregroundStyle(LinearGradient(
+                        stops: [
+                            .init(color: .white.opacity(0), location: 0.78),
+                            .init(color: .white.opacity(0.18), location: 0.92),
+                            .init(color: .white.opacity(0.5), location: 1),
+                        ],
+                        startPoint: .top, endPoint: .bottom
+                    ))
+            }
+            .shadow(color: .black.opacity(0.28), radius: timeSize * 0.06, y: timeSize * 0.02)
         }
     }
 }
@@ -865,6 +925,9 @@ struct NativePreviewView: View {
     @State private var stage: LockScreenStage = .locked
     @State private var sessionToken = UUID()
     @State private var dragY: CGFloat = 0
+    /// 锁屏整卡上滑偏移：时钟/圆钮/横条一起跟手走，解锁落位滑出屏外。
+    @State private var lockCardOffsetY: CGFloat = 0
+    @State private var viewSize: CGSize = .zero
     @State private var warnings: [String] = []
     @State private var canvasLoading = false
     @State private var parallaxDetected = false
@@ -928,11 +991,20 @@ struct NativePreviewView: View {
         return false
     }
 
-    /// 玻璃时钟显隐：锁屏 1、息屏 0.58、解锁 0，按跟手进度插值。
+    /// 玻璃时钟显隐：锁屏/解锁 1、息屏 0.58。解锁不淡出，
+    /// 整张锁屏卡上滑把时钟带出屏外，照真机动法。
     private var clockVisibility: CGFloat {
-        let locked = amount(for: .locked)
-        let sleep = amount(for: .sleep)
-        return locked + sleep * 0.58
+        1 - sleepAmount * 0.42
+    }
+
+    /// Dock/分页点入场进度：解锁进度后段才升起落位，照真机。
+    private var dockEase: CGFloat {
+        let p = min(max((unlockAmount - 0.25) / 0.75, 0), 1)
+        return 1 - pow(1 - p, 3)
+    }
+
+    private var cardTravel: CGFloat {
+        viewSize.height > 0 ? viewSize.height : UIScreen.main.bounds.height
     }
 
     private func amount(for target: LockScreenStage) -> CGFloat {
@@ -965,7 +1037,7 @@ struct NativePreviewView: View {
                             .padding(.horizontal, 14)
                             .padding(.vertical, 9)
                             .background(Color.black.opacity(0.72), in: Capsule())
-                            .padding(.bottom, max(geometry.safeAreaInsets.bottom, 14) + 128)
+                            .padding(.bottom, 176)
                     }
                     .allowsHitTesting(false)
                     .transition(.opacity)
@@ -984,6 +1056,7 @@ struct NativePreviewView: View {
                         .background(.ultraThinMaterial, in: Capsule())
                         .padding(.leading, 16)
                         .padding(.top, max(geometry.safeAreaInsets.top, 12) + 6)
+                        .opacity(1 - sleepAmount)
                 }
             }
             .overlay(alignment: .topTrailing) {
@@ -1007,7 +1080,11 @@ struct NativePreviewView: View {
                 }
                 .padding(.trailing, 16)
                 .padding(.top, max(geometry.safeAreaInsets.top, 12) + 6)
+                .opacity(1 - sleepAmount)
+                .allowsHitTesting(sleepAmount < 0.5)
             }
+            .onAppear { viewSize = geometry.size }
+            .onChange(of: geometry.size) { viewSize = $0 }
         }
         .ignoresSafeArea(.all, edges: .all)
         .dynamicTypeSize(.small ... .large)
@@ -1130,8 +1207,9 @@ struct NativePreviewView: View {
             .offset(y: dragY * (scrubDetected ? 0.12 : 0.32))
             .scaleEffect(1 - min(abs(dragY), 220) / 220 * 0.02)
 
-            // 系统原生液态玻璃时钟（iOS 26+）：盖在画面上、Dock 壳之下。
-            // 显隐跟手：锁屏全显、息屏压到 0.58、解锁淡出，和烘焙时钟一致。
+            // 液态玻璃时钟：盖在画面上、Dock 壳之下。位置照真机：
+            // 日期字顶距屏顶约 68pt（440 宽时 60×scale），不靠安全区读数，
+            // 免得 ignoresSafeArea 后读数不准、时钟位置飘。解锁整卡上滑带走。
             if Self.systemGlassAvailable {
                 VStack(spacing: 0) {
                     NativeGlassClockView(
@@ -1139,10 +1217,10 @@ struct NativePreviewView: View {
                         visibility: clockVisibility,
                         frameWidth: geometry.size.width
                     )
-                    .padding(.top, max(geometry.safeAreaInsets.top, 12)
-                        + min(geometry.size.height, geometry.size.width) * 0.085)
+                    .padding(.top, 60 * min(max(geometry.size.width / 390, 0.72), 1.35))
                     Spacer()
                 }
+                .offset(y: lockCardOffsetY)
                 .allowsHitTesting(false)
             }
 
@@ -1155,32 +1233,58 @@ struct NativePreviewView: View {
                 loadingView(message: "正在打开画布…")
             }
 
-            VStack {
-                Spacer()
-                ZStack(alignment: .bottom) {
-                    if unlockAmount < 0.99 {
-                        hintView
-                            .opacity(1 - unlockAmount)
-                            .padding(.bottom, 26)
-                    }
-                    if unlockAmount > 0.01 {
-                        dockView
-                            .opacity(unlockAmount)
-                            .offset(y: (1 - unlockAmount) * 72)
-                    }
+            // 锁屏壳 + 主屏壳，尺寸照真机量测（440×956 基准，scale 随宽缩放）：
+            // 圆钮直径 58、圆心距边 83 距底 106；横条 157×5 纯白距底 27；
+            // Dock 391×123、图标 68、距底 15，上方分页点。
+            // 解锁时锁屏那套（时钟/圆钮/提示/横条）整卡跟手上滑离场，
+            // Dock 和分页点随后升起落位，主屏横条在 Dock 下方。
+            let shell = min(max(geometry.size.width / 440, 0.72), 1.35)
+            ZStack(alignment: .bottom) {
+                // 手电筒 / 相机圆钮
+                HStack {
+                    lockButton(symbol: "flashlight.fill", glyphSize: 32 * shell, shell: shell)
+                    Spacer()
+                    lockButton(symbol: "camera.fill", glyphSize: 27 * shell, shell: shell)
                 }
-                .padding(.bottom, max(geometry.safeAreaInsets.bottom, 14) + 10)
-                Capsule()
-                    .fill(Color.white.opacity(stage == .sleep && scrubProgress < 0 ? 0.35 : 0.75))
-                    .frame(width: 134, height: 5)
-                    .padding(.bottom, max(geometry.safeAreaInsets.bottom, 8))
+                .padding(.horizontal, 54 * shell)
+                .padding(.bottom, 77 * shell)
+                .offset(y: lockCardOffsetY)
+                .opacity(1 - sleepAmount)
+
+                // 操作提示药丸留着（查看器自己的提示，真机没有）：
+                // 放在两钮中间，不挡锁屏壳元素，息屏时藏起来。
+                hintView
+                    .padding(.bottom, 84 * shell)
+                    .offset(y: lockCardOffsetY)
+                    .opacity(1 - sleepAmount)
+
+                // 锁屏横条：随整卡上滑
+                homeBar(shell: shell)
+                    .padding(.bottom, 27 * shell)
+                    .offset(y: lockCardOffsetY)
+                    .opacity(1 - sleepAmount)
+
+                // 分页点 + Dock：解锁后段升起
+                VStack(spacing: 38 * shell) {
+                    pageDots(shell: shell)
+                    dockView(shell: shell)
+                }
+                .padding(.bottom, 15 * shell)
+                .opacity(dockEase)
+                .offset(y: (1 - dockEase) * (123 * shell + 15 * shell + 16))
+
+                // 主屏横条：解锁落位后在 Dock 下方
+                homeBar(shell: shell)
+                    .padding(.bottom, 27 * shell)
+                    .opacity(dockEase)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             .allowsHitTesting(false)
         }
         .overlay(alignment: .top) {
             if !warnings.isEmpty {
                 warningBar
-                    .padding(.top, max(geometry.safeAreaInsets.top, 12) + 62)
+                    .padding(.top, max(geometry.safeAreaInsets.top, 12) + 196)
                     .padding(.horizontal, 16)
             }
         }
@@ -1245,24 +1349,92 @@ struct NativePreviewView: View {
             .background(Color.black.opacity(0.28), in: Capsule())
     }
 
-    private var dockView: some View {
-        HStack(spacing: 22) {
-            dockIcon(symbol: "phone.fill", color: .green)
-            dockIcon(symbol: "safari.fill", color: .blue)
-            dockIcon(symbol: "message.fill", color: .green)
-            dockIcon(symbol: "music.note", color: .pink)
+    /// 手电筒/相机圆钮：直径 58、底色很透、实心白图，照真机。
+    /// 只展示不接点按（整屏手势管点按息屏/上滑解锁，钮不抢手势）。
+    @ViewBuilder
+    private func lockButton(symbol: String, glyphSize: CGFloat, shell: CGFloat) -> some View {
+        let glyph = Image(systemName: symbol)
+            .font(.system(size: glyphSize, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 58 * shell, height: 58 * shell)
+        if #available(iOS 26.0, *) {
+            glyph.glassEffect(.clear, in: Circle())
+        } else {
+            glyph
+                .background(Color.white.opacity(0.10), in: Circle())
+                .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 0.5))
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 16)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 30))
     }
 
-    private func dockIcon(symbol: String, color: Color) -> some View {
+    /// 底部横条：157×5 纯白，照真机。
+    private func homeBar(shell: CGFloat) -> some View {
+        Capsule()
+            .fill(Color.white)
+            .frame(width: 157 * shell, height: 5 * shell)
+    }
+
+    /// 主屏分页点：5 点，当前页实心白、其余半透。
+    private func pageDots(shell: CGFloat) -> some View {
+        HStack(spacing: 8.5 * shell) {
+            ForEach(0..<5, id: \.self) { i in
+                Circle()
+                    .fill(i == 2 ? Color.white : Color.white.opacity(0.45))
+                    .frame(width: 7.5 * shell, height: 7.5 * shell)
+            }
+        }
+    }
+
+    /// Dock：391×123、图标 68、间隙 27、圆角约 42，照真机量测。
+    /// 四图标照桌面：电话（角标 6）/ 浏览器 / 文件夹 / 微信（角标 22）。
+    private func dockView(shell: CGFloat) -> some View {
+        HStack(spacing: 27 * shell) {
+            dockIcon(symbol: "phone.fill", foreground: .white,
+                     background: [Color(red: 0.37, green: 0.91, blue: 0.42),
+                                  Color(red: 0.07, green: 0.79, blue: 0.24)],
+                     badge: 6, shell: shell)
+            dockIcon(symbol: "safari.fill", foreground: Color(red: 0.11, green: 0.49, blue: 0.95),
+                     background: [.white, Color(red: 0.93, green: 0.95, blue: 0.98)],
+                     badge: nil, shell: shell)
+            dockIcon(symbol: "folder.fill", foreground: .white.opacity(0.92),
+                     background: [Color.white.opacity(0.28), Color.white.opacity(0.16)],
+                     badge: nil, shell: shell)
+            dockIcon(symbol: "ellipsis.message.fill", foreground: .white,
+                     background: [Color(red: 0.18, green: 0.88, blue: 0.42),
+                                  Color(red: 0.03, green: 0.76, blue: 0.38)],
+                     badge: 22, shell: shell)
+        }
+        .padding(.horizontal, 19.5 * shell)
+        .padding(.vertical, 27.5 * shell)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 42 * shell, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 42 * shell, style: .continuous)
+                .stroke(Color.white.opacity(0.35), lineWidth: 0.5)
+        )
+    }
+
+    private func dockIcon(
+        symbol: String, foreground: Color, background: [Color],
+        badge: Int?, shell: CGFloat
+    ) -> some View {
         Image(systemName: symbol)
-            .font(.system(size: 26, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: 58, height: 58)
-            .background(color.gradient, in: RoundedRectangle(cornerRadius: 15))
+            .font(.system(size: 34 * shell, weight: .semibold))
+            .foregroundStyle(foreground)
+            .frame(width: 68 * shell, height: 68 * shell)
+            .background(
+                LinearGradient(colors: background, startPoint: .top, endPoint: .bottom),
+                in: RoundedRectangle(cornerRadius: 16 * shell, style: .continuous)
+            )
+            .overlay(alignment: .topTrailing) {
+                if let badge {
+                    Text("\(badge)")
+                        .font(.system(size: 16 * shell, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6 * shell)
+                        .frame(minWidth: 24 * shell, minHeight: 24 * shell)
+                        .background(Color(red: 1, green: 0.23, blue: 0.19), in: Capsule())
+                        .offset(x: 10 * shell, y: -10 * shell)
+                }
+            }
     }
 
     // MARK: - 手势（跟手进度 + 方向锁 + 逐级切态）
@@ -1349,6 +1521,15 @@ struct NativePreviewView: View {
                 scrubProgress = -1
                 return
             }
+            // 锁屏整卡跟手：解锁往上滑多少卡走多少；从主屏下拉回锁屏，
+            // 卡从屏外跟着手指回来。息屏/锁屏之间卡不动。
+            if dragBaseStage == .locked && target == .unlock {
+                lockCardOffsetY = min(0, translation.height)
+            } else if dragBaseStage == .unlock && target == .locked {
+                lockCardOffsetY = -cardTravel + max(0, translation.height)
+            } else {
+                lockCardOffsetY = dragBaseStage == .unlock ? -cardTravel : 0
+            }
             let up = dragBaseStage != .unlock && target != .sleep
             let distance = up ? -translation.height : translation.height
             let directionalVelocity = up ? -dragVelocity : dragVelocity
@@ -1391,9 +1572,9 @@ struct NativePreviewView: View {
                 dragY = 0
                 scrubProgress = -1
                 switch stage {
-                case .locked: stage = .sleep
-                case .sleep: stage = .locked
-                case .unlock: break
+                case .locked: stage = .sleep; lockCardOffsetY = 0
+                case .sleep: stage = .locked; lockCardOffsetY = 0
+                case .unlock: lockCardOffsetY = -cardTravel
                 }
             }
             resetDragState()
@@ -1414,11 +1595,14 @@ struct NativePreviewView: View {
                 stage = shouldCommit ? target : dragBaseStage
                 dragY = 0
                 scrubProgress = -1
+                // 整卡落位：解锁滑出屏外，回锁屏/息屏滑回原位。
+                lockCardOffsetY = stage == .unlock ? -cardTravel : 0
             }
         } else {
             withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
                 dragY = 0
                 scrubProgress = -1
+                lockCardOffsetY = stage == .unlock ? -cardTravel : 0
             }
         }
         resetDragState()
@@ -1434,6 +1618,7 @@ struct NativePreviewView: View {
             stage = dragBaseStage
             dragY = 0
             scrubProgress = -1
+            lockCardOffsetY = dragBaseStage == .unlock ? -cardTravel : 0
         }
         resetDragState()
     }

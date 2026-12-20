@@ -96,8 +96,18 @@ struct WebView: UIViewRepresentable {
                 webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 30))
             }
         }
+        // 清缓存清全：磁盘/内存缓存之外，FetchCache（Cache Storage）、
+        // 离线应用缓存、Service Worker 注册一并清，不然旧网页可能从
+        // 这些角落被端出来（build18 真机仍是旧界面）。不动
+        // localStorage / IndexedDB / Documents，项目和设置都在里面。
         WKWebsiteDataStore.default().removeData(
-            ofTypes: [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache],
+            ofTypes: [
+                WKWebsiteDataTypeDiskCache,
+                WKWebsiteDataTypeMemoryCache,
+                WKWebsiteDataTypeFetchCache,
+                WKWebsiteDataTypeOfflineWebApplicationCache,
+                WKWebsiteDataTypeServiceWorkerRegistrations,
+            ],
             modifiedSince: .distantPast
         ) { loadViewer() }
         // 分享进来的文件由 Coordinator 转给网页：先记下 webView，再开始监听。
@@ -1061,7 +1071,10 @@ struct WebView: UIViewRepresentable {
             // 设置不丢。读不到就用默认值，不拦打开预览。
             let clockJS = """
             (() => { try {
-              const g = (k) => localStorage.getItem(k);
+              const g = (k) => { const v = localStorage.getItem(k);
+                if (v == null) return null;
+                try { const parsed = JSON.parse(v); return typeof parsed === 'string' ? parsed : v; }
+                catch (e) { return v; } };
               const n = (k) => { const v = parseFloat(g(k)); return isNaN(v) ? null : v; };
               return { color: g('caplay_viewer_clock_color'), weight: n('caplay_viewer_clock_weight'),
                 opacity: n('caplay_viewer_clock_opacity'), stretch: n('caplay_viewer_clock_stretch'),
