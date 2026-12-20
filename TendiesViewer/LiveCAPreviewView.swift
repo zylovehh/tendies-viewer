@@ -791,6 +791,7 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
             case .still:
                 break
             }
+            PreviewLog.write("画布上屏开始：\(canvasURLs.count) 层")
             var loaded: [String: CamloCAStageController] = preloadedControllers
             func loadNext(_ index: Int) {
                 guard !coordinator.cancelled, coordinator.loadedKey == key else {
@@ -810,9 +811,16 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
                             onCanvasLoading(false)
                             return
                         }
-                        if loaded[url.path] == nil,
-                           let controller = try? CamloCAStageController(packageURL: url) {
-                            loaded[url.path] = controller
+                        PreviewLog.write("开始打开\(label)画布（\(index + 1)/\(canvasURLs.count)）：\(url.lastPathComponent)")
+                        if loaded[url.path] == nil {
+                            if let controller = try? CamloCAStageController(packageURL: url) {
+                                loaded[url.path] = controller
+                                PreviewLog.write("\(label)画布打开成功")
+                            } else {
+                                PreviewLog.write("\(label)画布打开失败")
+                            }
+                        } else {
+                            PreviewLog.write("\(label)画布用预加载")
                         }
                         loadNext(index + 1)
                     }
@@ -825,6 +833,7 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
                       coordinator.loadedKey == key else {
                     return
                 }
+                PreviewLog.write("开始组装画面")
                 let result = uiView.loadVariant(
                     variant,
                     styleSummary: styleSummary,
@@ -846,6 +855,7 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
                 onScrubDetected(scrubAvailable)
                 onLoadWarnings(result.warnings)
                 onLoadError(result.fatal)
+                PreviewLog.write("画面组装完成，致命错误=\(result.fatal ?? "无")")
                 onCanvasLoading(false)
                 }
             }

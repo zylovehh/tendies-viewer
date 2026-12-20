@@ -11,6 +11,28 @@ import Compression
 // 本文件只管解密、解压、缓存、全屏界面（Dock/手势/关闭）和呈现。
 // 任何一步失败都显示静态封面 + 中文提示，不崩、不白屏。
 
+/// 预览日志：每步落盘 Documents/native-preview.log，加载/失败页有「分享日志」
+/// 一键发出来查问题。日志只记步骤和耗时，不记用户文件内容。
+enum PreviewLog {
+    static var fileURL: URL? {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
+            .first?.appendingPathComponent("native-preview.log")
+    }
+    static func write(_ message: String) {
+        guard let url = fileURL else { return }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        let line = "\(formatter.string(from: Date())) \(message)\n"
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data(line.utf8))
+        } else {
+            try? Data(line.utf8).write(to: url)
+        }
+    }
+}
+
 enum NativePreviewError: LocalizedError {
     case missingOriginal
     case sealedPackageBroken(String)
@@ -1134,7 +1156,7 @@ struct NativePreviewView: View {
                     .buttonStyle(.plain)
                     .contentShape(Circle())
                     .accessibilityLabel("分享原包")
-                    Button(action: onClose) {
+                    Button(action: closePreview) {
                         Image(systemName: "xmark")
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(.white)
@@ -1156,12 +1178,16 @@ struct NativePreviewView: View {
         .ignoresSafeArea(.all, edges: .all)
         .dynamicTypeSize(.small ... .large)
         .onAppear {
+            PreviewLog.write("预览页出现：\(name)")
             shareAvailable = originalPackageURL() != nil
             loader.start(projectId: projectId, name: name)
         }
         .onDisappear {
+            // 不在这里取消加载：SwiftUI 呈现动画/身份变化会误触发 onDisappear，
+            // 一取消代次就变、进度全被丢、看门狗被撤，界面停在初始文案
+            // 无限转圈（build24 看石穿海等 66 秒实证）。取消只走关闭按钮。
+            PreviewLog.write("预览页消失（不取消加载）")
             MotionTiltManager.shared.stopSession(token: sessionToken)
-            loader.cancel()
         }
         .onChange(of: scenePhase) { newPhase in
             if newPhase == .active {
@@ -1223,14 +1249,48 @@ struct NativePreviewView: View {
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.55))
             }
-            Button("取消", action: onClose)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 28)
-                .padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: Capsule())
+            HStack(spacing: 12) {
+                Button("取消", action: closePreview)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 10)
+                    .background(.ultraThinMaterial, in: Capsule())
+                Button("分享日志", action: shareLog)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 10)
+                    .background(.ultraThinMaterial, in: Capsule())
+            }
         }
         .padding(.horizontal, 28)
+    }
+
+    private func closePreview() {
+        PreviewLog.write("用户关闭预览")
+        loader.cancel()
+        onClose()
+    }
+
+    /// 一键分享日志：拷一份改名后弹系统分享单，哥哥点一下就能发出来。
+    private func shareLog() {
+        guard let logURL = PreviewLog.fileURL,
+              FileManager.default.fileExists(atPath: logURL.path) else {
+            showToast("还没有日志")
+            return
+        }
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PreviewLogShare-\(UUID().uuidString)")
+        let tempURL = tempDir.appendingPathComponent("查看器日志.txt")
+        do {
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: logURL, to: tempURL)
+        } catch {
+            showToast("日志拷不出来")
+            return
+        }
+        presentShareSheet(fileURL: tempURL, tempDir: tempDir)
     }
 
     private func failedView(message: String, coverURL: URL?) -> some View {
@@ -1258,20 +1318,26 @@ struct NativePreviewView: View {
                     }
                     .font(.body.weight(.semibold))
                     .foregroundStyle(.black)
-                    .padding(.horizontal, 28)
+                    .padding(.horizontal, 18)
                     .padding(.vertical, 11)
                     .background(Color.white, in: Capsule())
-                    Button("关闭", action: onClose)
+                    Button("关闭", action: closePreview)
                         .font(.body.weight(.semibold))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 28)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 11)
+                        .background(.ultraThinMaterial, in: Capsule())
+                    Button("分享日志", action: shareLog)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 18)
                         .padding(.vertical, 11)
                         .background(.ultraThinMaterial, in: Capsule())
                 }
             }
             .padding(24)
             .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 20))
-            .padding(.horizontal, 28)
+            .padding(.horizontal, 18)
         }
     }
 
@@ -1863,17 +1929,7 @@ final class NativePreviewLoader: ObservableObject {
     /// 阶段日志落盘（Documents/native-preview.log），卡死后也能查到最后一步。
     private func logStep(_ message: String) {
         lastStep = message
-        guard let docs = FileManager.default.urls(
-            for: .documentDirectory, in: .userDomainMask).first else { return }
-        let url = docs.appendingPathComponent("native-preview.log")
-        let line = "\(Date()) \(message)\n"
-        if let handle = try? FileHandle(forWritingTo: url) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: Data(line.utf8))
-        } else {
-            try? Data(line.utf8).write(to: url)
-        }
+        PreviewLog.write(message)
     }
     private var task: Task<Void, Never>?
     /// 代次号：取消/重试/超时都 +1，旧任务晚到的结果一律丢弃，
@@ -1882,7 +1938,12 @@ final class NativePreviewLoader: ObservableObject {
     private var watchdog: DispatchWorkItem?
 
     func start(projectId: String, name: String) {
-        guard task == nil else { return }
+        // 任务不在跑就（重新）开始：此前被误取消后 task=nil、phase 停在
+        // 初始文案，再 start 必须能自愈，不能守着空任务无限转圈。
+        guard task == nil else {
+            PreviewLog.write("start 被忽略：已有任务在跑")
+            return
+        }
         begin(projectId: projectId, name: name, forceRefresh: false)
     }
 
@@ -1897,8 +1958,9 @@ final class NativePreviewLoader: ObservableObject {
         generation += 1
         let gen = generation
         startedAt = Date()
-        logStep("开始打开：\(name)")
-        phase = .loading("正在准备预览…")
+        logStep("开始打开：\(name)（项目 \(projectId)，强制刷新=\(forceRefresh)）")
+        // 首步文案立现，不停在无步骤名的初始文案。
+        phase = .loading("正在打开壁纸包…")
         armWatchdog(generation: gen, projectId: projectId)
         task = Task.detached(priority: .userInitiated) { [weak self] in
             do {
