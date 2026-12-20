@@ -963,6 +963,17 @@ struct NativePreviewView: View {
 
     private var phase: NativePreviewLoader.Phase { loader.phase }
 
+    /// 真实顶部安全区：整屏 ignoresSafeArea 后 GeometryReader 的
+    /// safeAreaInsets 归零，顶栏会贴进状态栏被系统层挡住点不动
+    /// （build20 真机实证）。改从窗口读，读不到按灵动岛机型兜底 59。
+    private var windowSafeTop: CGFloat {
+        let top = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first { $0.isKeyWindow }?.safeAreaInsets.top ?? 0
+        return top > 0 ? top : 59
+    }
+
     /// 陀螺仪开不开：包声明要设备运动、或探测到视差组、或分层包
     /// （分层包走假视差倾斜），三者任一就开。
     private func gyroEnabled(for descriptor: ResolvedCAPackageDescriptor) -> Bool {
@@ -1055,7 +1066,7 @@ struct NativePreviewView: View {
                         .padding(.vertical, 7)
                         .background(.ultraThinMaterial, in: Capsule())
                         .padding(.leading, 16)
-                        .padding(.top, max(geometry.safeAreaInsets.top, 12) + 6)
+                        .padding(.top, windowSafeTop + 6)
                         .opacity(1 - sleepAmount)
                 }
             }
@@ -1068,6 +1079,8 @@ struct NativePreviewView: View {
                             .frame(width: 44, height: 44)
                             .background(.ultraThinMaterial, in: Circle())
                     }
+                    .buttonStyle(.plain)
+                    .contentShape(Circle())
                     .accessibilityLabel("分享原包")
                     Button(action: onClose) {
                         Image(systemName: "xmark")
@@ -1076,10 +1089,12 @@ struct NativePreviewView: View {
                             .frame(width: 44, height: 44)
                             .background(.ultraThinMaterial, in: Circle())
                     }
+                    .buttonStyle(.plain)
+                    .contentShape(Circle())
                     .accessibilityLabel("关闭预览")
                 }
                 .padding(.trailing, 16)
-                .padding(.top, max(geometry.safeAreaInsets.top, 12) + 6)
+                .padding(.top, windowSafeTop + 6)
                 .opacity(1 - sleepAmount)
                 .allowsHitTesting(sleepAmount < 0.5)
             }
@@ -1358,10 +1373,10 @@ struct NativePreviewView: View {
             .foregroundStyle(.white)
             .frame(width: 58 * shell, height: 58 * shell)
         if #available(iOS 26.0, *) {
-            glyph.glassEffect(.clear, in: Circle())
+            glyph.glassEffect(.regular.tint(Color.black.opacity(0.35)), in: Circle())
         } else {
             glyph
-                .background(Color.white.opacity(0.10), in: Circle())
+                .background(Color.black.opacity(0.35), in: Circle())
                 .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 0.5))
         }
     }
