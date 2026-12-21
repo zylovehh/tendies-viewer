@@ -991,7 +991,7 @@ struct NativeGlassClockView: View {
 /// 字形玻璃（build32）：系统 glassEffect 只能套形状，套时钟就是
 /// 一块圆角玻璃板，真机锁屏没有这块板。改遮罩：玻璃材质和
 /// 高光渐变只长在字形笔画上，字外全透明，就是玻璃字。
-private func glyphGlass(_ label: Text, size: CGFloat) -> some View {
+private func glyphGlass<Label: View>(_ label: Label, size: CGFloat) -> some View {
     ZStack {
         label.foregroundStyle(Color.black.opacity(0.35))
             .offset(y: size * 0.03)
