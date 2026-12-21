@@ -998,6 +998,13 @@ struct NativePreviewView: View {
     var projectId: String
     var name: String
     var clockSettings: NativeClockSettings = NativeClockSettings()
+    /// build28：阶段由呈现层（UIKit）直接换根视图喂进来，不靠
+    /// SwiftUI 订阅装载器的发布值。build24-27 真机实证：装载器
+    /// 阶段已切到上屏、日志也写了，界面却停在首帧加载文案不重绘，
+    /// ready 界面和画布宿主根本没出现。呈现层换根视图是硬驱动，
+    /// 阶段一变界面必换。externalPhase 为空时退回订阅（兜底）。
+    var externalPhase: NativePreviewLoader.Phase? = nil
+    var loaderRef: NativePreviewLoader? = nil
     var onClose: () -> Void
 
     @StateObject private var loader = NativePreviewLoader()
@@ -1043,7 +1050,8 @@ struct NativePreviewView: View {
         case horizontal
     }
 
-    private var phase: NativePreviewLoader.Phase { loader.phase }
+    private var activeLoader: NativePreviewLoader { loaderRef ?? loader }
+    private var phase: NativePreviewLoader.Phase { externalPhase ?? loader.phase }
 
     /// 真实顶部安全区：整屏 ignoresSafeArea 后 GeometryReader 的
     /// safeAreaInsets 归零，顶栏会贴进状态栏被系统层挡住点不动
@@ -1188,7 +1196,7 @@ struct NativePreviewView: View {
         .onAppear {
             PreviewLog.write("预览页出现：\(name)")
             shareAvailable = originalPackageURL() != nil
-            loader.start(projectId: projectId, name: name)
+            activeLoader.start(projectId: projectId, name: name)
         }
         .onDisappear {
             // 不在这里取消加载：SwiftUI 呈现动画/身份变化会误触发 onDisappear，
@@ -1226,7 +1234,7 @@ struct NativePreviewView: View {
                 if canvasLoading && canvasWatchdogToken == token {
                     PreviewLog.write("画布上屏超时（60 秒），进度：\(canvasProgress)")
                     canvasLoading = false
-                    loader.markFailed(
+                    activeLoader.markFailed(
                         message: "画布打开超时，这张壁纸可能和当前系统不合。点重新打开再试，或先看静态封面。",
                         coverURL: nil
                     )
@@ -1254,7 +1262,7 @@ struct NativePreviewView: View {
             // 阶段计时：卡住时一眼看出卡在哪一步、卡了多久，
             // 不再只有一个转圈猜（build23 看石穿海黑屏教训）。
             TimelineView(.periodic(from: .now, by: 1)) { context in
-                Text("已等 \(max(0, Int(context.date.timeIntervalSince(loader.startedAt)))) 秒")
+                Text("已等 \(max(0, Int(context.date.timeIntervalSince(activeLoader.startedAt)))) 秒")
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.55))
             }
@@ -1278,7 +1286,7 @@ struct NativePreviewView: View {
 
     private func closePreview() {
         PreviewLog.write("用户关闭预览")
-        loader.cancel()
+        activeLoader.cancel()
         onClose()
     }
 
@@ -1323,7 +1331,7 @@ struct NativePreviewView: View {
                     .multilineTextAlignment(.center)
                 HStack(spacing: 12) {
                     Button("重新打开") {
-                        loader.restart(projectId: projectId, name: name)
+                        activeLoader.restart(projectId: projectId, name: name)
                     }
                     .font(.body.weight(.semibold))
                     .foregroundStyle(.black)
@@ -1374,7 +1382,7 @@ struct NativePreviewView: View {
                 },
                 onLoadError: { message in
                     if let message {
-                        loader.markFailed(message: message, coverURL: prepared.coverURL)
+                        activeLoader.markFailed(message: message, coverURL: prepared.coverURL)
                     }
                 },
                 onLoadWarnings: { newWarnings in
@@ -1933,7 +1941,26 @@ final class NativePreviewLoader: ObservableObject {
         case failed(String, URL?)
     }
 
-    @Published private(set) var phase: Phase = .loading("正在准备预览…")
+    @Published private(set) var phase: Phase = .loading("正在准备预览…") {
+        didSet {
+            // build28：阶段一变就回调呈现层换根视图（见 NativePreviewView
+            // externalPhase 注释），不只靠 SwiftUI 订阅发布值重绘。
+            let newPhase = phase
+            DispatchQueue.main.async { [weak self] in
+                self?.onPhaseChange?(newPhase)
+            }
+        }
+    }
+    /// 阶段变化回调，呈现层用它换根视图硬驱动界面。
+    var onPhaseChange: ((Phase) -> Void)?
+
+    static func phaseName(_ phase: Phase) -> String {
+        switch phase {
+        case .loading(let message): return "加载中：\(message)"
+        case .ready: return "上屏"
+        case .failed(let message, _): return "失败：\(message)"
+        }
+    }
     /// 本次打开的起始时刻，加载界面显示已等秒数。
     private(set) var startedAt = Date()
     /// 最近一步进度，超时报错时带上，真机能报卡在哪一步。
@@ -1950,6 +1977,10 @@ final class NativePreviewLoader: ObservableObject {
     private var watchdog: DispatchWorkItem?
 
     func start(projectId: String, name: String) {
+        // 已上屏/已失败不重开：build28 换根视图可能让出现回调再触发，
+        // 上屏后 task 已清空，不挡住会把预览重新打开一遍打转。
+        if case .ready = phase { return }
+        if case .failed = phase { return }
         // 任务不在跑就（重新）开始：此前被误取消后 task=nil、phase 停在
         // 初始文案，再 start 必须能自愈，不能守着空任务无限转圈。
         guard task == nil else {
@@ -2122,15 +2153,45 @@ enum NativePreviewPresenter {
                 top = presented
             }
             var hosting: UIHostingController<NativePreviewView>?
-            let preview = NativePreviewView(projectId: projectId, name: name, clockSettings: clockSettings) {
-                lock.lock()
-                presenting = false
-                lock.unlock()
-                hosting?.dismiss(animated: true) {
-                    currentController = nil
+            // build28：装载器归呈现层持有，阶段一变直接换根视图。
+            // 同类型根视图替换保留界面内部状态（手势/舞台），
+            // 只把新阶段喂进去，界面必重绘，不靠订阅发布值。
+            let loader = NativePreviewLoader()
+            func makeView(phase: NativePreviewLoader.Phase) -> NativePreviewView {
+                NativePreviewView(
+                    projectId: projectId,
+                    name: name,
+                    clockSettings: clockSettings,
+                    externalPhase: phase,
+                    loaderRef: loader
+                ) {
+                    lock.lock()
+                    presenting = false
+                    lock.unlock()
+                    hosting?.dismiss(animated: true) {
+                        currentController = nil
+                    }
                 }
             }
-            let controller = UIHostingController(rootView: preview)
+            loader.onPhaseChange = { [weak loader] phase in
+                guard let loader else { return }
+                PreviewLog.write("界面切换阶段：\(NativePreviewLoader.phaseName(phase))")
+                hosting?.rootView = NativePreviewView(
+                    projectId: projectId,
+                    name: name,
+                    clockSettings: clockSettings,
+                    externalPhase: phase,
+                    loaderRef: loader
+                ) {
+                    lock.lock()
+                    presenting = false
+                    lock.unlock()
+                    hosting?.dismiss(animated: true) {
+                        currentController = nil
+                    }
+                }
+            }
+            let controller = UIHostingController(rootView: makeView(phase: loader.phase))
             hosting = controller
             controller.modalPresentationStyle = .fullScreen
             controller.view.backgroundColor = .black
