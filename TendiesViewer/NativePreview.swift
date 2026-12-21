@@ -1029,6 +1029,12 @@ struct NativePreviewView: View {
     /// 一条没出——同类型换根视图保留身份，ready 分支没真正建起来。
     var phaseTag: Int = 0
     var loaderRef: NativePreviewLoader? = nil
+    /// build31：画布由 UIKit 呈现层直接挂载时为 true，ready 界面
+    /// 只出时钟/锁屏壳/手势，画布位置留透明，不再走
+    /// UIViewRepresentable 创建宿主（真机实证那条路组装不启动）。
+    var externalCanvasHost: Bool = false
+    /// 手势切态/跟手进度回告 UIKit 画布宿主驱动画面。
+    var onStageDrive: ((LockScreenStage, LockScreenStage, LockScreenStage, CGFloat, Double) -> Void)? = nil
     var onClose: () -> Void
 
     @StateObject private var loader = NativePreviewLoader()
@@ -1144,7 +1150,11 @@ struct NativePreviewView: View {
     var body: some View {
         GeometryReader { geometry in
             ZStack {
-                Color.black
+                if externalCanvasHost {
+                    Color.clear
+                } else {
+                    Color.black
+                }
                 Group {
                     switch phase {
                     case .loading(let message):
@@ -1268,6 +1278,8 @@ struct NativePreviewView: View {
                 }
             }
         }
+        .onChange(of: stage) { _ in driveExternalCanvas() }
+        .onChange(of: scrubProgress) { _ in driveExternalCanvas() }
         .onChange(of: gestureActive) { active in
             // 手势被系统取消时 onEnded 可能不来，靠 GestureState 复位兜底，
             // 防 dragY/进度残留把画面卡在半路。
@@ -1275,6 +1287,11 @@ struct NativePreviewView: View {
                 cancelDrag()
             }
         }
+    }
+
+    private func driveExternalCanvas() {
+        guard externalCanvasHost else { return }
+        onStageDrive?(stage, scrubFrom, scrubTo, scrubProgress, transitionSpeed)
     }
 
     private func loadingView(message: String) -> some View {
@@ -1387,6 +1404,9 @@ struct NativePreviewView: View {
 
     private func readyView(prepared: PreparedPreview, geometry: GeometryProxy) -> some View {
         ZStack {
+            if externalCanvasHost {
+                Color.clear
+            } else {
             CAPackageCanvasHostView(
                 descriptor: prepared.descriptor,
                 stage: stage,
@@ -1433,6 +1453,7 @@ struct NativePreviewView: View {
             )
             .offset(y: dragY * (scrubDetected ? 0.12 : 0.32))
             .scaleEffect(1 - min(abs(dragY), 220) / 220 * 0.02)
+            }
 
             // 液态玻璃时钟：盖在画面上、Dock 壳之下。位置照真机：
             // 日期字顶距屏顶约 68pt（440 宽时 60×scale），不靠安全区读数，
@@ -1541,7 +1562,8 @@ struct NativePreviewView: View {
         .animation(.spring(response: 0.42, dampingFraction: 0.86), value: stage)
         .onAppear {
             PreviewLog.write("上屏界面出现，等待画布组装")
-            if !canvasLoading && !canvasDone { canvasLoading = true }
+            driveExternalCanvas()
+            if !externalCanvasHost && !canvasLoading && !canvasDone { canvasLoading = true }
             if gyroEnabled(for: prepared.descriptor) {
                 MotionTiltManager.shared.startSession(token: sessionToken)
             }
@@ -2165,9 +2187,327 @@ final class NativePreviewLoader: ObservableObject {
 }
 
 // MARK: - 全屏呈现（盖在网页上，关闭后网页状态不丢）
+//
+// build31 换路：呈现层是 UIKit 容器控制器。画布宿主由 UIKit
+// 直接创建、addSubview 挂载、直接启动组装；SwiftUI 界面
+// （加载/失败/时钟锁屏壳手势）作子控制器整换，不靠 rootView
+// 替换触发 SwiftUI 分支重建。build24-30 日志实证旧路阶段切到
+// 上屏、界面切换已投递，组装一条没出。
+
+final class NativePreviewViewController: UIViewController {
+    private let projectId: String
+    private let name: String
+    private let clockSettings: NativeClockSettings
+    private let loader = NativePreviewLoader()
+    private let canvasHost = UIKitCanvasStageHost()
+    private var hostingChild: UIHostingController<NativePreviewView>?
+    private var phaseTag = 0
+    private var presentationDone = false
+    private var bufferedPhase: NativePreviewLoader.Phase?
+    private var canvasMountedKey: String?
+    var onDismissed: (() -> Void)?
+
+    // UIKit 加载遮罩：画布组装期间盖封面+进度+取消/分享日志，
+    // 不靠 SwiftUI 状态（组装回调直接改 UIKit 控件）。
+    private let overlayView = UIView()
+    private let coverImageView = UIImageView()
+    private let progressLabel = UILabel()
+    private let elapsedLabel = UILabel()
+    private var elapsedTimer: Timer?
+    private let warningLabel = UILabel()
+
+    init(projectId: String, name: String, clockSettings: NativeClockSettings) {
+        self.projectId = projectId
+        self.name = name
+        self.clockSettings = clockSettings
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .fullScreen
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        // 画布宿主 UIKit 直接挂载：最底层全屏，先藏，ready 时显示组装。
+        let stage = canvasHost.stageView
+        stage.translatesAutoresizingMaskIntoConstraints = false
+        stage.isHidden = true
+        view.addSubview(stage)
+        NSLayoutConstraint.activate([
+            stage.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            stage.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            stage.topAnchor.constraint(equalTo: view.topAnchor),
+            stage.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        PreviewLog.write("UIKit画布宿主已挂载到呈现层")
+        installHostingChild(phase: loader.phase)
+        buildOverlay()
+        loader.onPhaseChange = { [weak self] phase in
+            guard let self else { return }
+            if self.presentationDone {
+                self.applyPhase(phase)
+            } else {
+                self.bufferedPhase = phase
+                PreviewLog.write("阶段已缓冲（呈现动画未完）：\(NativePreviewLoader.phaseName(phase))")
+            }
+        }
+        // 装载器由呈现层直接启动，不等 SwiftUI 出现回调。
+        PreviewLog.write("呈现层直接启动装载器")
+        loader.start(projectId: projectId, name: name)
+    }
+
+    func presentationFinished() {
+        presentationDone = true
+        PreviewLog.write("呈现动画完成")
+        if let bufferedPhase {
+            PreviewLog.write("投递缓冲阶段：\(NativePreviewLoader.phaseName(bufferedPhase))")
+            applyPhase(bufferedPhase)
+            self.bufferedPhase = nil
+        }
+    }
+
+    private func applyPhase(_ phase: NativePreviewLoader.Phase) {
+        phaseTag += 1
+        PreviewLog.write("界面切换阶段：\(NativePreviewLoader.phaseName(phase))，身份号 \(phaseTag)，宿主在窗口=\(view.window != nil)")
+        installHostingChild(phase: phase)
+        PreviewLog.write("界面切换已投递：\(NativePreviewLoader.phaseName(phase))")
+        switch phase {
+        case .ready(let prepared):
+            mountCanvas(prepared: prepared)
+        case .loading, .failed:
+            canvasHost.stageView.isHidden = true
+            hideOverlay()
+            if canvasMountedKey != nil {
+                canvasMountedKey = nil
+                canvasHost.resetForReload()
+            }
+        }
+    }
+
+    /// SwiftUI 界面整换子控制器：旧的移除、新的加入，强制新层级。
+    private func installHostingChild(phase: NativePreviewLoader.Phase) {
+        let child = UIHostingController(rootView: NativePreviewView(
+            projectId: projectId,
+            name: name,
+            clockSettings: clockSettings,
+            externalPhase: phase,
+            phaseTag: phaseTag,
+            loaderRef: loader,
+            externalCanvasHost: true,
+            onStageDrive: { [weak self] stage, from, to, progress, speed in
+                self?.canvasHost.drive(
+                    stage: stage, scrubFrom: from, scrubTo: to,
+                    scrubProgress: progress, transitionSpeed: speed
+                )
+            }
+        ) { [weak self] in
+            self?.close()
+        })
+        child.view.backgroundColor = .clear
+        child.view.translatesAutoresizingMaskIntoConstraints = false
+        if let old = hostingChild {
+            old.willMove(toParent: nil)
+            old.view.removeFromSuperview()
+            old.removeFromParent()
+        }
+        addChild(child)
+        view.addSubview(child.view)
+        NSLayoutConstraint.activate([
+            child.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            child.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            child.view.topAnchor.constraint(equalTo: view.topAnchor),
+            child.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        child.didMove(toParent: self)
+        hostingChild = child
+        // 遮罩和警告条始终在界面层之上。
+        view.bringSubviewToFront(overlayView)
+        view.bringSubviewToFront(warningLabel)
+        PreviewLog.write("SwiftUI子控制器已整换：\(NativePreviewLoader.phaseName(phase))")
+    }
+
+    private func mountCanvas(prepared: PreparedPreview) {
+        let key = prepared.descriptor.id
+        canvasHost.stageView.isHidden = false
+        canvasHost.setClockVisible(!NativePreviewView.systemGlassAvailable)
+        canvasHost.setGyroEnabled(
+            prepared.descriptor.wantsDeviceMotion
+                || prepared.descriptor.defaultVariant.isLayered
+        )
+        guard canvasMountedKey != key else {
+            PreviewLog.write("UIKit画布已挂载，忽略重复组装")
+            return
+        }
+        canvasMountedKey = key
+        PreviewLog.write("UIKit直接启动画布组装")
+        showOverlay(coverURL: prepared.coverURL)
+        canvasHost.load(
+            descriptor: prepared.descriptor,
+            preloadedControllers: prepared.preloadedControllers,
+            onProgress: { [weak self] text in
+                DispatchQueue.main.async { self?.progressLabel.text = text }
+            },
+            onLoading: { [weak self] loading in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if loading {
+                        self.showOverlay(coverURL: prepared.coverURL)
+                    } else {
+                        self.hideOverlay()
+                        self.loader.assemblyFinished()
+                    }
+                }
+            },
+            onError: { [weak self] message in
+                DispatchQueue.main.async {
+                    guard let self, let message else { return }
+                    self.hideOverlay()
+                    self.loader.markFailed(message: message, coverURL: prepared.coverURL)
+                }
+            },
+            onWarnings: { [weak self] warnings in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.warningLabel.text = warnings.joined(separator: "\n")
+                    self.warningLabel.isHidden = warnings.isEmpty
+                }
+            },
+            onParallaxDetected: { [weak self] detected in
+                if detected { self?.canvasHost.setGyroEnabled(true) }
+            },
+            onScrubDetected: { detected in
+                PreviewLog.write("跟手插值探测：\(detected ? "有" : "无")")
+            }
+        )
+    }
+
+    // MARK: UIKit 加载遮罩
+
+    private func buildOverlay() {
+        overlayView.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        overlayView.translatesAutoresizingMaskIntoConstraints = false
+        overlayView.isHidden = true
+        coverImageView.contentMode = .scaleAspectFill
+        coverImageView.clipsToBounds = true
+        coverImageView.translatesAutoresizingMaskIntoConstraints = false
+        overlayView.addSubview(coverImageView)
+
+        let spinner = UIActivityIndicatorView(style: .large)
+        spinner.color = .white
+        spinner.startAnimating()
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        progressLabel.textColor = UIColor.white.withAlphaComponent(0.9)
+        progressLabel.font = .preferredFont(forTextStyle: .subheadline)
+        progressLabel.textAlignment = .center
+        progressLabel.numberOfLines = 0
+        elapsedLabel.textColor = UIColor.white.withAlphaComponent(0.55)
+        elapsedLabel.font = .preferredFont(forTextStyle: .caption1)
+        elapsedLabel.textAlignment = .center
+
+        let cancelButton = overlayButton(title: "取消", action: #selector(close))
+        let logButton = overlayButton(title: "分享日志", action: #selector(shareLog))
+        let buttonRow = UIStackView(arrangedSubviews: [cancelButton, logButton])
+        buttonRow.axis = .horizontal
+        buttonRow.spacing = 12
+        let stack = UIStackView(arrangedSubviews: [spinner, progressLabel, elapsedLabel, buttonRow])
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 14
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        overlayView.addSubview(stack)
+
+        warningLabel.textColor = .white
+        warningLabel.font = .preferredFont(forTextStyle: .footnote)
+        warningLabel.numberOfLines = 0
+        warningLabel.backgroundColor = UIColor.black.withAlphaComponent(0.62)
+        warningLabel.isHidden = true
+        warningLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        view.addSubview(overlayView)
+        view.addSubview(warningLabel)
+        NSLayoutConstraint.activate([
+            overlayView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            overlayView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            overlayView.topAnchor.constraint(equalTo: view.topAnchor),
+            overlayView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            coverImageView.leadingAnchor.constraint(equalTo: overlayView.leadingAnchor),
+            coverImageView.trailingAnchor.constraint(equalTo: overlayView.trailingAnchor),
+            coverImageView.topAnchor.constraint(equalTo: overlayView.topAnchor),
+            coverImageView.bottomAnchor.constraint(equalTo: overlayView.bottomAnchor),
+            stack.centerXAnchor.constraint(equalTo: overlayView.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: overlayView.centerYAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: overlayView.leadingAnchor, constant: 28),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: overlayView.trailingAnchor, constant: -28),
+            warningLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            warningLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            warningLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 196),
+        ])
+    }
+
+    private func overlayButton(title: String, action: Selector) -> UIButton {
+        var config = UIButton.Configuration.filled()
+        config.title = title
+        config.baseBackgroundColor = UIColor.white.withAlphaComponent(0.22)
+        config.baseForegroundColor = .white
+        config.cornerStyle = .capsule
+        config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 28, bottom: 10, trailing: 28)
+        let button = UIButton(configuration: config)
+        button.addTarget(self, action: action, for: .touchUpInside)
+        return button
+    }
+
+    private func showOverlay(coverURL: URL?) {
+        if let coverURL, let data = try? Data(contentsOf: coverURL) {
+            coverImageView.image = UIImage(data: data)
+        }
+        if progressLabel.text == nil { progressLabel.text = "正在打开画布…" }
+        overlayView.isHidden = false
+        view.bringSubviewToFront(overlayView)
+        elapsedTimer?.invalidate()
+        elapsedTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let seconds = max(0, Int(Date().timeIntervalSince(self.loader.startedAt)))
+            self.elapsedLabel.text = "已等 \(seconds) 秒"
+        }
+    }
+
+    private func hideOverlay() {
+        overlayView.isHidden = true
+        elapsedTimer?.invalidate()
+        elapsedTimer = nil
+    }
+
+    @objc private func shareLog() {
+        guard let logURL = PreviewLog.fileURL,
+              FileManager.default.fileExists(atPath: logURL.path) else { return }
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PreviewLogShare-\(UUID().uuidString)")
+        let tempURL = tempDir.appendingPathComponent("查看器日志.txt")
+        do {
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: logURL, to: tempURL)
+        } catch {
+            return
+        }
+        present(UIActivityViewController(activityItems: [tempURL], applicationActivities: nil),
+                animated: true)
+    }
+
+    @objc func close() {
+        PreviewLog.write("用户关闭预览")
+        loader.cancel()
+        canvasHost.teardown()
+        hideOverlay()
+        dismiss(animated: true) { [weak self] in
+            self?.onDismissed?()
+        }
+    }
+}
 
 enum NativePreviewPresenter {
-    private static weak var currentController: UIViewController?
+    private static weak var currentController: NativePreviewViewController?
     /// 占锁标记：present 入口同步置位，自动开和手动点共用同一把锁，
     /// 二次触发直接回绝，不排队二次打开。
     private static var presenting = false
@@ -2213,79 +2553,18 @@ enum NativePreviewPresenter {
             while let presented = top.presentedViewController {
                 top = presented
             }
-            var hosting: UIHostingController<NativePreviewView>?
-            // build28：装载器归呈现层持有，阶段一变直接换根视图。
-            // 同类型根视图替换保留界面内部状态（手势/舞台），
-            // 只把新阶段喂进去，界面必重绘，不靠订阅发布值。
-            let loader = NativePreviewLoader()
-            var phaseTag = 0
-            func makeView(phase: NativePreviewLoader.Phase) -> NativePreviewView {
-                NativePreviewView(
-                    projectId: projectId,
-                    name: name,
-                    clockSettings: clockSettings,
-                    externalPhase: phase,
-                    phaseTag: phaseTag,
-                    loaderRef: loader
-                ) {
-                    lock.lock()
-                    presenting = false
-                    lock.unlock()
-                    hosting?.dismiss(animated: true) {
-                        currentController = nil
-                    }
-                }
+            let controller = NativePreviewViewController(
+                projectId: projectId, name: name, clockSettings: clockSettings
+            )
+            controller.onDismissed = {
+                lock.lock()
+                presenting = false
+                lock.unlock()
+                currentController = nil
             }
-            // build30：呈现动画完成前不换根视图，只缓冲最新阶段。
-            // build29 日志实证：缓存命中准备只花 0.01 秒，ready 在
-            // 呈现动画还没结束时就到，同一毫秒连换 4 次根视图，
-            // ready 分支被吞、画布宿主根本没创建，界面停在黑屏转圈。
-            // 能显示的包准备慢、动画结束后才 ready，所以没事。
-            // 修法：动画完成前阶段只记最新一个，完成后立刻投递；
-            // 之后阶段变化正常直投。日志记缓冲/投递，下次一眼分清。
-            var presentationDone = false
-            var bufferedPhase: NativePreviewLoader.Phase?
-            let applyPhase: (NativePreviewLoader.Phase) -> Void = { [weak loader] phase in
-                guard let loader else { return }
-                phaseTag += 1
-                PreviewLog.write("界面切换阶段：\(NativePreviewLoader.phaseName(phase))，身份号 \(phaseTag)，宿主在窗口=\(hosting?.view.window != nil)")
-                hosting?.rootView = NativePreviewView(
-                    projectId: projectId,
-                    name: name,
-                    clockSettings: clockSettings,
-                    externalPhase: phase,
-                    phaseTag: phaseTag,
-                    loaderRef: loader
-                ) {
-                    lock.lock()
-                    presenting = false
-                    lock.unlock()
-                    hosting?.dismiss(animated: true) {
-                        currentController = nil
-                    }
-                }
-                PreviewLog.write("界面切换已投递：\(NativePreviewLoader.phaseName(phase))")
-            }
-            loader.onPhaseChange = { phase in
-                if presentationDone {
-                    applyPhase(phase)
-                } else {
-                    bufferedPhase = phase
-                    PreviewLog.write("阶段已缓冲（呈现动画未完）：\(NativePreviewLoader.phaseName(phase))")
-                }
-            }
-            let controller = UIHostingController(rootView: makeView(phase: loader.phase))
-            hosting = controller
-            controller.modalPresentationStyle = .fullScreen
-            controller.view.backgroundColor = .black
             currentController = controller
             top.present(controller, animated: true) {
-                presentationDone = true
-                PreviewLog.write("呈现动画完成")
-                if let bufferedPhase {
-                    PreviewLog.write("投递缓冲阶段：\(NativePreviewLoader.phaseName(bufferedPhase))")
-                    applyPhase(bufferedPhase)
-                }
+                controller.presentationFinished()
                 reply(true, "已打开原生预览")
             }
         }

@@ -956,6 +956,196 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
     }
 }
 
+
+// MARK: - UIKit 直接挂载的画布宿主（build31）
+//
+// build24-30 真机日志实证：SwiftUI ready 分支/UIViewRepresentable
+// 宿主创建这条路走不通——阶段切到上屏、界面切换已投递，组装
+// 一条没出。build31 换路：画布宿主由 UIKit 呈现层直接创建、
+// 直接 addSubview 挂载、直接启动逐层打开和组装，不靠 SwiftUI
+// 分支重建。逐层打开/超时隔离/组装逻辑与 representable 版一致，
+// 日志每步保留。
+
+final class UIKitCanvasStageHost {
+    let stageView = CamloLiveStageUIView()
+    private let observerToken = UUID()
+    private var loadedKey: String?
+    private var cancelled = false
+    private var latestStage: LockScreenStage = .locked
+    private var latestGyroEnabled = false
+    private var latestShowClock = true
+
+    init() {
+        PreviewLog.write("UIKit画布宿主创建")
+        MotionTiltManager.shared.registerFrameObserver(token: observerToken) { [weak stageView] tx, ty in
+            stageView?.applyParallaxTilt(x: tx, y: ty)
+        }
+    }
+
+    func load(
+        descriptor: ResolvedCAPackageDescriptor,
+        preloadedControllers: [String: CamloCAStageController] = [:],
+        onProgress: @escaping (String) -> Void,
+        onLoading: @escaping (Bool) -> Void,
+        onError: @escaping (String?) -> Void,
+        onWarnings: @escaping ([String]) -> Void,
+        onParallaxDetected: @escaping (Bool) -> Void,
+        onScrubDetected: @escaping (Bool) -> Void
+    ) {
+        let key = "\(descriptor.id)|night=false|surface=std"
+        guard loadedKey != key else {
+            PreviewLog.write("UIKit画布宿主忽略重复加载")
+            return
+        }
+        loadedKey = key
+        cancelled = false
+        let variant = descriptor.variant(nightMode: false)
+        let styleSummary = descriptor.styleSummary
+        onProgress("正在打开画布…")
+        onLoading(true)
+        var canvasURLs: [(String, URL)] = []
+        switch variant.renderMode {
+        case .layered(let bg, let fl, let fg):
+            if let bg { canvasURLs.append(("底图", bg)) }
+            if let fl { canvasURLs.append(("中层", fl)) }
+            if let fg { canvasURLs.append(("顶层", fg)) }
+        case .parameterized(let caURL):
+            canvasURLs.append(("画布", caURL))
+        case .still:
+            break
+        }
+        PreviewLog.write("UIKit画布上屏开始：\(canvasURLs.count) 层")
+        var loaded: [String: CamloCAStageController] = preloadedControllers
+        var failedPaths: Set<String> = []
+        func loadNext(_ index: Int) {
+            guard !cancelled, loadedKey == key else {
+                onLoading(false)
+                return
+            }
+            if index < canvasURLs.count {
+                let (label, url) = canvasURLs[index]
+                DispatchQueue.main.async {
+                    onProgress("正在打开\(label)画布…（\(index + 1)/\(canvasURLs.count)）")
+                }
+                if loaded[url.path] != nil {
+                    PreviewLog.write("\(label)画布用预加载")
+                    loadNext(index + 1)
+                    return
+                }
+                let size = (try? FileManager.default.attributesOfItem(
+                    atPath: url.appendingPathComponent("scene.caml").path
+                )[.size] as? NSNumber)?.int64Value ?? 0
+                PreviewLog.write("开始打开\(label)画布（\(index + 1)/\(canvasURLs.count)）：\(url.lastPathComponent)，scene \(size) 字节")
+                let started = Date()
+                var settled = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in
+                    guard let self, !settled, !self.cancelled,
+                          self.loadedKey == key else { return }
+                    settled = true
+                    failedPaths.insert(url.path)
+                    PreviewLog.write("[失败] \(label)画布打开超时（45 秒未返回），跳过该层继续组装")
+                    loadNext(index + 1)
+                }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    var controller: CamloCAStageController?
+                    var loadError: Error?
+                    do {
+                        controller = try CamloCAStageController(packageURL: url)
+                    } catch {
+                        loadError = error
+                    }
+                    let elapsed = String(format: "%.1f", Date().timeIntervalSince(started))
+                    DispatchQueue.main.async { [weak self] in
+                        if settled {
+                            controller?.teardown()
+                            PreviewLog.write("\(label)画布晚到（\(elapsed) 秒），已丢弃")
+                            return
+                        }
+                        settled = true
+                        guard let self, !self.cancelled, self.loadedKey == key else {
+                            controller?.teardown()
+                            onLoading(false)
+                            return
+                        }
+                        if let controller {
+                            loaded[url.path] = controller
+                            PreviewLog.write("[完成] \(label)画布打开成功，耗时 \(elapsed) 秒")
+                        } else {
+                            failedPaths.insert(url.path)
+                            PreviewLog.write("[失败] \(label)画布打开失败，耗时 \(elapsed) 秒，原因：\(loadError?.localizedDescription ?? "未知")（\(String(describing: loadError))）")
+                        }
+                        loadNext(index + 1)
+                    }
+                }
+                return
+            }
+            DispatchQueue.main.async { onProgress("正在组装画面…") }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                guard let self, !self.cancelled, self.loadedKey == key else { return }
+                let assembleStart = Date()
+                PreviewLog.write("[开始] 组装画面：预加载 \(loaded.count) 层，失败/超时 \(failedPaths.count) 层")
+                let result = self.stageView.loadVariant(
+                    variant,
+                    styleSummary: styleSummary,
+                    duoSurface: .outerCover,
+                    preloadedControllers: loaded,
+                    failedCanvasPaths: failedPaths
+                )
+                onParallaxDetected(!self.stageView.parallaxTargets.isEmpty)
+                onScrubDetected(self.stageView.hasPropertyTargets)
+                self.stageView.setGyroEnabled(self.latestGyroEnabled)
+                self.stageView.setClockVisible(self.latestShowClock)
+                if self.stageView.currentStage != self.latestStage {
+                    self.stageView.transition(to: self.latestStage, speed: 1.0, force: true)
+                }
+                onWarnings(result.warnings)
+                onError(result.fatal)
+                PreviewLog.write("[完成] 组装画面：耗时 \(PreviewLog.elapsed(assembleStart))，致命错误=\(result.fatal ?? "无")，警告=\(result.warnings.isEmpty ? "无" : result.warnings.joined(separator: "；"))")
+                onLoading(false)
+            }
+        }
+        loadNext(0)
+    }
+
+    func drive(stage: LockScreenStage, scrubFrom: LockScreenStage,
+               scrubTo: LockScreenStage, scrubProgress: CGFloat,
+               transitionSpeed: Double) {
+        latestStage = stage
+        if scrubProgress >= 0 {
+            stageView.scrub(from: scrubFrom, to: scrubTo, progress: scrubProgress)
+        } else {
+            stageView.transition(to: stage, speed: transitionSpeed, force: true)
+        }
+    }
+
+    func setGyroEnabled(_ enabled: Bool) {
+        latestGyroEnabled = enabled
+        stageView.setGyroEnabled(enabled)
+    }
+
+    func setClockVisible(_ visible: Bool) {
+        latestShowClock = visible
+        stageView.setClockVisible(visible)
+    }
+
+    /// 失败/重试前复位：清加载键和旧舞台，下次 ready 能重新组装，
+    /// 倾斜观察者保留（不像 teardown 那样注销）。
+    func resetForReload() {
+        cancelled = true
+        loadedKey = nil
+        stageView.teardown()
+        PreviewLog.write("UIKit画布宿主已复位待重装")
+    }
+
+    func teardown() {
+        cancelled = true
+        loadedKey = nil
+        MotionTiltManager.shared.unregisterFrameObserver(token: observerToken)
+        stageView.teardown()
+        PreviewLog.write("UIKit画布宿主拆掉")
+    }
+}
+
 // MARK: - Native CALayer Stage View
 
 final class CamloLiveStageUIView: UIView {
