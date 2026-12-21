@@ -996,9 +996,6 @@ private func glyphGlass<Label: View>(_ label: Label, size: CGFloat) -> some View
         label.foregroundStyle(Color.black.opacity(0.35))
             .offset(y: size * 0.03)
             .blur(radius: size * 0.02)
-        Rectangle()
-            .fill(.ultraThinMaterial)
-            .mask(label)
         label.foregroundStyle(LinearGradient(
             stops: [
                 .init(color: .white.opacity(0.85), location: 0),
@@ -1520,7 +1517,8 @@ struct NativePreviewView: View {
                 hintView
                     .padding(.bottom, 84 * shell)
                     .offset(y: lockCardOffsetY)
-                    .opacity(1 - sleepAmount)
+                    // build33：提示药丸随解锁进度淡出，桌面不残留
+                    .opacity((1 - sleepAmount) * (1 - unlockAmount))
 
                 // 锁屏横条：随整卡上滑
                 homeBar(shell: shell)
@@ -1672,11 +1670,24 @@ struct NativePreviewView: View {
         }
         .padding(.horizontal, 19.5 * shell)
         .padding(.vertical, 27.5 * shell)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 42 * shell, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 42 * shell, style: .continuous)
-                .stroke(Color.white.opacity(0.35), lineWidth: 0.5)
-        )
+        .modifier(DockGlassModifier(shell: shell))
+    }
+
+    /// Dock 系统原生液态玻璃（build33）：glassEffect 清透档，
+    /// 不是 ultraThinMaterial 仿的。iOS 26 以下材料兜底。
+    private struct DockGlassModifier: ViewModifier {
+        var shell: CGFloat
+        @ViewBuilder
+        func body(content: Content) -> some View {
+            if #available(iOS 26.0, *) {
+                content.glassEffect(.clear, in: RoundedRectangle(cornerRadius: 42 * shell, style: .continuous))
+            } else {
+                content
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 42 * shell, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 42 * shell, style: .continuous)
+                        .stroke(Color.white.opacity(0.35), lineWidth: 0.5))
+            }
+        }
     }
 
     private func dockIcon(
@@ -1725,8 +1736,8 @@ struct NativePreviewView: View {
         // build32：倍速封顶 1.2。之前最高 2.4 倍，包里约 2 秒的
         // 解锁推进过渡被压到 1 秒内，哥哥看着就是没动画直接跳桌面。
         let v = abs(velocity)
-        guard v > 500 else { return 1.0 }
-        return min(1.2, 1.0 + Double(v - 500) / 900.0)
+        guard v > 500 else { return 0.65 }
+        return min(0.9, 0.65 + Double(v - 500) / 1400.0)
     }
 
     private func handleDragChanged(_ value: DragGesture.Value) {
@@ -1804,9 +1815,12 @@ struct NativePreviewView: View {
             let directionalVelocity = up ? -dragVelocity : dragVelocity
             scrubFrom = dragBaseStage
             scrubTo = target
-            scrubProgress = max(0, min(1, distance / 170))
+            // build33 全程映射：进度按整屏上滑距离算（约六成屏高走满），
+            // 不再 170pt 就满格。之前满格太早 + 60pt 提前切态整段
+            // 过渡播完，刚上滑一点就到海面、没有推进动画。
+            scrubProgress = max(0, min(1, distance / max(320, cardTravel * 0.6)))
             if !committedEarly,
-               distance >= 60 || (distance >= 30 && directionalVelocity >= 650) {
+               scrubProgress >= 0.55 || (distance >= 120 && directionalVelocity >= 900) {
                 committedEarly = true
                 transitionSpeed = speedForVelocity(directionalVelocity)
                 withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
@@ -1855,7 +1869,7 @@ struct NativePreviewView: View {
             let distance = up ? -translation.height : translation.height
             let directionalVelocity = up ? -dragVelocity : dragVelocity
             let shouldCommit = committedEarly
-                || scrubProgress >= 0.45
+                || scrubProgress >= 0.4
                 || (distance >= 14 && directionalVelocity >= 550)
             transitionSpeed = shouldCommit
                 ? speedForVelocity(directionalVelocity)
