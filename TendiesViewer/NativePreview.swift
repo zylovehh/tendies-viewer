@@ -1004,6 +1004,10 @@ struct NativePreviewView: View {
     /// ready 界面和画布宿主根本没出现。呈现层换根视图是硬驱动，
     /// 阶段一变界面必换。externalPhase 为空时退回订阅（兜底）。
     var externalPhase: NativePreviewLoader.Phase? = nil
+    /// build29：每阶段一个身份号，强制 SwiftUI 重建分支。
+    /// build28 日志实证：界面切换上屏成功，但上屏界面出现/画布宿主创建
+    /// 一条没出——同类型换根视图保留身份，ready 分支没真正建起来。
+    var phaseTag: Int = 0
     var loaderRef: NativePreviewLoader? = nil
     var onClose: () -> Void
 
@@ -1121,14 +1125,17 @@ struct NativePreviewView: View {
         GeometryReader { geometry in
             ZStack {
                 Color.black
-                switch phase {
-                case .loading(let message):
-                    loadingView(message: message)
-                case .ready(let prepared):
-                    readyView(prepared: prepared, geometry: geometry)
-                case .failed(let message, let coverURL):
-                    failedView(message: message, coverURL: coverURL)
+                Group {
+                    switch phase {
+                    case .loading(let message):
+                        loadingView(message: message)
+                    case .ready(let prepared):
+                        readyView(prepared: prepared, geometry: geometry)
+                    case .failed(let message, let coverURL):
+                        failedView(message: message, coverURL: coverURL)
+                    }
                 }
+                .id(phaseTag)
                 if let toast {
                     VStack {
                         Spacer()
@@ -1390,7 +1397,10 @@ struct NativePreviewView: View {
                 },
                 onCanvasLoading: { loading in
                     canvasLoading = loading
-                    if !loading { canvasDone = true }
+                    if !loading {
+                        canvasDone = true
+                        activeLoader.assemblyFinished()
+                    }
                 },
                 onCanvasProgress: { text in
                     canvasProgress = text
@@ -1975,6 +1985,8 @@ final class NativePreviewLoader: ObservableObject {
     /// 防关掉又打开时旧任务把新界面改回转圈或错图。
     private var generation = 0
     private var watchdog: DispatchWorkItem?
+    private var assemblyWatchdog: DispatchWorkItem?
+    private var assemblyDone = false
 
     func start(projectId: String, name: String) {
         // 已上屏/已失败不重开：build28 换根视图可能让出现回调再触发，
@@ -2027,6 +2039,7 @@ final class NativePreviewLoader: ObservableObject {
                     self.task = nil
                     PreviewLog.write("准备完成，切到画布上屏")
                     self.phase = .ready(prepared)
+                    self.armAssemblyWatchdog(coverURL: prepared.coverURL)
                 }
             } catch NativePreviewError.cancelled {
                 // 只有真关闭（代次已变）才静默；代次没变说明取消
@@ -2084,6 +2097,32 @@ final class NativePreviewLoader: ObservableObject {
         }
     }
 
+    /// 组装看门狗（build29）：上屏后 60 秒画布还没组装完就报错+封面。
+    /// 此前看门狗挂在界面 canvasLoading 上，ready 分支没建起来时
+    /// 根本不启动，无限转圈。挪到装载器层，界面死活都兜得住。
+    private func armAssemblyWatchdog(coverURL: URL?) {
+        assemblyWatchdog?.cancel()
+        assemblyDone = false
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.assemblyDone else { return }
+            if case .ready = self.phase {
+                PreviewLog.write("画布组装超时（60 秒，上屏后无组装完成回告）")
+                self.phase = .failed(
+                    "画布组装超时，这张壁纸可能和当前系统不合。点重新打开再试，或先看静态封面。",
+                    coverURL
+                )
+            }
+        }
+        assemblyWatchdog = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: work)
+    }
+
+    func assemblyFinished() {
+        assemblyDone = true
+        assemblyWatchdog?.cancel()
+        PreviewLog.write("装载器收到组装完成回告")
+    }
+
     func markFailed(message: String, coverURL: URL?) {
         watchdog?.cancel()
         phase = .failed(message, coverURL ?? phaseCoverURL())
@@ -2098,6 +2137,7 @@ final class NativePreviewLoader: ObservableObject {
     func cancel() {
         generation += 1
         watchdog?.cancel()
+        assemblyWatchdog?.cancel()
         task?.cancel()
         task = nil
     }
@@ -2157,12 +2197,14 @@ enum NativePreviewPresenter {
             // 同类型根视图替换保留界面内部状态（手势/舞台），
             // 只把新阶段喂进去，界面必重绘，不靠订阅发布值。
             let loader = NativePreviewLoader()
+            var phaseTag = 0
             func makeView(phase: NativePreviewLoader.Phase) -> NativePreviewView {
                 NativePreviewView(
                     projectId: projectId,
                     name: name,
                     clockSettings: clockSettings,
                     externalPhase: phase,
+                    phaseTag: phaseTag,
                     loaderRef: loader
                 ) {
                     lock.lock()
@@ -2175,12 +2217,14 @@ enum NativePreviewPresenter {
             }
             loader.onPhaseChange = { [weak loader] phase in
                 guard let loader else { return }
-                PreviewLog.write("界面切换阶段：\(NativePreviewLoader.phaseName(phase))")
+                phaseTag += 1
+                PreviewLog.write("界面切换阶段：\(NativePreviewLoader.phaseName(phase))，身份号 \(phaseTag)，宿主在窗口=\(hosting?.view.window != nil)")
                 hosting?.rootView = NativePreviewView(
                     projectId: projectId,
                     name: name,
                     clockSettings: clockSettings,
                     externalPhase: phase,
+                    phaseTag: phaseTag,
                     loaderRef: loader
                 ) {
                     lock.lock()
