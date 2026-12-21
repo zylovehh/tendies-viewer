@@ -966,6 +966,7 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
 // 分支重建。逐层打开/超时隔离/组装逻辑与 representable 版一致，
 // 日志每步保留。
 
+@MainActor
 final class UIKitCanvasStageHost {
     let stageView = CamloLiveStageUIView()
     private let observerToken = UUID()
