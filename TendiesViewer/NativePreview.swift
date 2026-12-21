@@ -19,6 +19,10 @@ enum PreviewLog {
             .first?.appendingPathComponent("native-preview.log")
     }
     private static let queue = DispatchQueue(label: "preview.log")
+    /// 耗时统一格式，日志里每步完成都带，卡哪步一眼看出。
+    static func elapsed(_ start: Date) -> String {
+        String(format: "%.2f 秒", Date().timeIntervalSince(start))
+    }
     static func write(_ message: String) {
         // 后台画布线程和主线程都会写日志，串行队列防交错/丢行。
         // build27 改异步：同步等落盘会冻主线程，卡点日志反而写不出。
@@ -561,6 +565,8 @@ private enum PreviewPreparer {
         isCancelled: () -> Bool,
         progress: (String) -> Void
     ) throws -> PreparedPreview {
+        let prepareStart = Date()
+        PreviewLog.write("[开始] 准备预览：项目 \(projectId)，强制刷新=\(forceRefresh)")
         progress("正在打开壁纸包…")
         let fm = FileManager.default
         guard let projectDir = projectDirectory(projectId: projectId) else {
@@ -570,6 +576,7 @@ private enum PreviewPreparer {
         let coverURL = fm.fileExists(atPath: coverCandidate.path) ? coverCandidate : nil
         let originalURL = projectDir.appendingPathComponent("original.tendies")
         guard fm.fileExists(atPath: originalURL.path) else {
+            PreviewLog.write("[失败] 准备预览：原包不存在，路径 \(originalURL.path)")
             throw NativePreviewError.missingOriginal
         }
         let attributes = try fm.attributesOfItem(atPath: originalURL.path)
@@ -580,6 +587,7 @@ private enum PreviewPreparer {
         guard fileSize <= 256 * 1024 * 1024 else {
             throw NativePreviewError.zipBroken("包太大了，原生预览打不开")
         }
+        PreviewLog.write("[完成] 打开壁纸包：原包 \(fileSize) 字节，封面=\(coverURL != nil)，耗时 \(PreviewLog.elapsed(prepareStart))")
         let safeId = projectDir.lastPathComponent
         // 缓存键：项目号+大小+修改时间+头尾各 1MB 的哈希。
         // 只靠大小+时间，同大小换包可能撞缓存；整包哈希又太费，
@@ -622,9 +630,11 @@ private enum PreviewPreparer {
            let descriptor = TendiesRuntimeResolver.resolveDescriptors(
                in: cacheDir, fallbackTitle: name
            ).first {
+            PreviewLog.write("[完成] 命中解包缓存：\(cacheKey)，画布判定 \(descriptor.styleSummary)，准备总耗时 \(PreviewLog.elapsed(prepareStart))")
             progress("正在打开画布…")
             return PreparedPreview(descriptor: descriptor, coverURL: coverURL)
         }
+        PreviewLog.write("[开始] 解包缓存未命中：\(cacheKey)，走解密/解压")
 
         let tempDir = cacheRoot.appendingPathComponent(
             ".tmp-\(UUID().uuidString)", isDirectory: true
@@ -642,11 +652,15 @@ private enum PreviewPreparer {
         let zipURL: URL
         if let head, SealedPackage.isSealed(head: head) {
             progress("正在解密壁纸包…")
+            let decryptStart = Date()
+            PreviewLog.write("[开始] 解密壁纸包：密文 \(fileSize) 字节")
             let sealedData = try Data(contentsOf: originalURL)
             let plainData = try SealedPackage.decrypt(sealedData)
             try plainData.write(to: tempZipURL, options: .atomic)
+            PreviewLog.write("[完成] 解密壁纸包：明文 \(plainData.count) 字节，耗时 \(PreviewLog.elapsed(decryptStart))")
             zipURL = tempZipURL
         } else {
+            PreviewLog.write("[跳过] 解密：原包是明文包")
             zipURL = originalURL
         }
         if isCancelled() {
@@ -654,6 +668,8 @@ private enum PreviewPreparer {
         }
 
         progress("正在解压壁纸包…")
+        let unzipStart = Date()
+        PreviewLog.write("[开始] 解压壁纸包")
         var lastPercent = -1
         try ZipExtractor.extract(
             zipURL: zipURL,
@@ -666,11 +682,14 @@ private enum PreviewPreparer {
                 progress("正在解压壁纸包… \(percent)%")
             }
         }
+        PreviewLog.write("[完成] 解压壁纸包：耗时 \(PreviewLog.elapsed(unzipStart))")
         guard TendiesRuntimeResolver.resolveDescriptors(
             in: tempDir, fallbackTitle: name
         ).first != nil else {
+            PreviewLog.write("[失败] 画布判定：解压后没找到可用画布")
             throw NativePreviewError.noCanvasFound
         }
+        PreviewLog.write("[完成] 画布判定：找到可用画布")
         try Data(cacheKey.utf8).write(
             to: tempDir.appendingPathComponent(".preview-complete"),
             options: .atomic
@@ -686,6 +705,7 @@ private enum PreviewPreparer {
         ).first else {
             throw NativePreviewError.noCanvasFound
         }
+        PreviewLog.write("[完成] 准备预览：画布判定 \(descriptor.styleSummary)，总耗时 \(PreviewLog.elapsed(prepareStart))")
         progress("正在打开画布…")
         return PreparedPreview(descriptor: descriptor, coverURL: coverURL)
     }
@@ -2055,6 +2075,7 @@ final class NativePreviewLoader: ObservableObject {
                 }
             } catch {
                 // 只显示咱们自己的中文错误，系统英文错误不往界面上漏。
+                PreviewLog.write("[失败] 准备预览：\(error.localizedDescription)（\(String(describing: error))）")
                 let message = (error as? NativePreviewError)?.errorDescription
                     ?? "预览打开失败，包可能已损坏，重新导入一次试试。"
                 await MainActor.run { [weak self] in

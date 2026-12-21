@@ -828,11 +828,17 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
                               coordinator.loadedKey == key else { return }
                         settled = true
                         failedPaths.insert(url.path)
-                        PreviewLog.write("\(label)画布打开超时（45 秒），跳过该层")
+                        PreviewLog.write("[失败] \(label)画布打开超时（45 秒未返回），跳过该层继续组装")
                         loadNext(index + 1)
                     }
                     DispatchQueue.global(qos: .userInitiated).async {
-                        let controller = try? CamloCAStageController(packageURL: url)
+                        var controller: CamloCAStageController?
+                        var loadError: Error?
+                        do {
+                            controller = try CamloCAStageController(packageURL: url)
+                        } catch {
+                            loadError = error
+                        }
                         let elapsed = String(format: "%.1f", Date().timeIntervalSince(started))
                         DispatchQueue.main.async {
                             if settled {
@@ -849,10 +855,10 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
                             }
                             if let controller {
                                 loaded[url.path] = controller
-                                PreviewLog.write("\(label)画布打开成功，耗时 \(elapsed) 秒")
+                                PreviewLog.write("[完成] \(label)画布打开成功，耗时 \(elapsed) 秒")
                             } else {
                                 failedPaths.insert(url.path)
-                                PreviewLog.write("\(label)画布打开失败，耗时 \(elapsed) 秒")
+                                PreviewLog.write("[失败] \(label)画布打开失败，耗时 \(elapsed) 秒，原因：\(loadError?.localizedDescription ?? "未知")（\(String(describing: loadError))）")
                             }
                             loadNext(index + 1)
                         }
@@ -866,7 +872,8 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
                       coordinator.loadedKey == key else {
                     return
                 }
-                PreviewLog.write("开始组装画面")
+                let assembleStart = Date()
+                PreviewLog.write("[开始] 组装画面：预加载 \(loaded.count) 层，失败/超时 \(failedPaths.count) 层")
                 let result = uiView.loadVariant(
                     variant,
                     styleSummary: styleSummary,
@@ -886,7 +893,7 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
                 onScrubDetected(scrubAvailable)
                 onLoadWarnings(result.warnings)
                 onLoadError(result.fatal)
-                PreviewLog.write("画面组装完成，致命错误=\(result.fatal ?? "无")")
+                PreviewLog.write("[完成] 组装画面：耗时 \(PreviewLog.elapsed(assembleStart))，致命错误=\(result.fatal ?? "无")，警告=\(result.warnings.isEmpty ? "无" : result.warnings.joined(separator: "；"))")
                 onCanvasLoading(false)
                 }
             }
