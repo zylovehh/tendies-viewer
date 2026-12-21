@@ -2236,7 +2236,16 @@ enum NativePreviewPresenter {
                     }
                 }
             }
-            loader.onPhaseChange = { [weak loader] phase in
+            // build30：呈现动画完成前不换根视图，只缓冲最新阶段。
+            // build29 日志实证：缓存命中准备只花 0.01 秒，ready 在
+            // 呈现动画还没结束时就到，同一毫秒连换 4 次根视图，
+            // ready 分支被吞、画布宿主根本没创建，界面停在黑屏转圈。
+            // 能显示的包准备慢、动画结束后才 ready，所以没事。
+            // 修法：动画完成前阶段只记最新一个，完成后立刻投递；
+            // 之后阶段变化正常直投。日志记缓冲/投递，下次一眼分清。
+            var presentationDone = false
+            var bufferedPhase: NativePreviewLoader.Phase?
+            let applyPhase: (NativePreviewLoader.Phase) -> Void = { [weak loader] phase in
                 guard let loader else { return }
                 phaseTag += 1
                 PreviewLog.write("界面切换阶段：\(NativePreviewLoader.phaseName(phase))，身份号 \(phaseTag)，宿主在窗口=\(hosting?.view.window != nil)")
@@ -2255,6 +2264,15 @@ enum NativePreviewPresenter {
                         currentController = nil
                     }
                 }
+                PreviewLog.write("界面切换已投递：\(NativePreviewLoader.phaseName(phase))")
+            }
+            loader.onPhaseChange = { phase in
+                if presentationDone {
+                    applyPhase(phase)
+                } else {
+                    bufferedPhase = phase
+                    PreviewLog.write("阶段已缓冲（呈现动画未完）：\(NativePreviewLoader.phaseName(phase))")
+                }
             }
             let controller = UIHostingController(rootView: makeView(phase: loader.phase))
             hosting = controller
@@ -2262,6 +2280,12 @@ enum NativePreviewPresenter {
             controller.view.backgroundColor = .black
             currentController = controller
             top.present(controller, animated: true) {
+                presentationDone = true
+                PreviewLog.write("呈现动画完成")
+                if let bufferedPhase {
+                    PreviewLog.write("投递缓冲阶段：\(NativePreviewLoader.phaseName(bufferedPhase))")
+                    applyPhase(bufferedPhase)
+                }
                 reply(true, "已打开原生预览")
             }
         }
