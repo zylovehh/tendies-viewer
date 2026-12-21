@@ -766,8 +766,7 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
         let key = "\(descriptor.id)|night=\(nightMode)|surface=\(surfaceKey)"
         if coordinator.loadedKey != key {
             coordinator.loadedKey = key
-            // 主线程同步加载大包会冻界面（几 MB、几百层）：先报加载态，
-            // 下一帧再真加载。画布加载的线程安全性没实证，不挪后台。
+            // 先报加载态，画布后台逐层打开（见下 build26）。
             let variant = descriptor.variant(nightMode: nightMode)
             let styleSummary = descriptor.styleSummary
             // 状态变更一律异步投递：updateUIView 里同步改 SwiftUI 状态
@@ -777,9 +776,7 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
                 onCanvasProgress("正在打开画布…")
                 onCanvasLoading(true)
             }
-            // build23：画布逐层在主线程分片加载，每层之间让一帧给界面
-            // 画封面/进度、响应关闭。私有引擎后台加载会挂（build22 实证），
-            // 主线程整包同步加载又冻界面；分片是两头都能走的路。
+            // 画布清单：底图/中层/顶层逐层后台打开。
             var canvasURLs: [(String, URL)] = []
             switch variant.renderMode {
             case .layered(let bg, let fl, let fg):
@@ -793,6 +790,13 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
             }
             PreviewLog.write("画布上屏开始：\(canvasURLs.count) 层")
             var loaded: [String: CamloCAStageController] = preloadedControllers
+            var failedPaths: Set<String> = []
+            // build26：画布改后台逐层打开。build25 日志实证卡在
+            // 「正在打开画布…」后无下文：主线程同步打开大画布
+            // （看石穿海底图 scene 2.5MB 密集关键帧）把界面冻死，
+            // 计时/取消/看门狗全跑不了。后台打开界面保持活着，
+            // 每层 45 秒超时隔离：超时跳过该层继续组装，
+            // 晚到的结果丢弃并拆掉，不许无限转圈。
             func loadNext(_ index: Int) {
                 guard !coordinator.cancelled, coordinator.loadedKey == key else {
                     onCanvasLoading(false)
@@ -803,26 +807,51 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
                     DispatchQueue.main.async {
                         onCanvasProgress("正在打开\(label)画布…（\(index + 1)/\(canvasURLs.count)）")
                     }
-                    // 首层前留 0.4 秒让封面+进度先画出来再同步加载，
-                    // 后续层间留 0.05 秒刷新进度、响应取消。
-                    let delay = index == 0 ? 0.4 : 0.05
-                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                        guard !coordinator.cancelled, coordinator.loadedKey == key else {
-                            onCanvasLoading(false)
-                            return
-                        }
-                        PreviewLog.write("开始打开\(label)画布（\(index + 1)/\(canvasURLs.count)）：\(url.lastPathComponent)")
-                        if loaded[url.path] == nil {
-                            if let controller = try? CamloCAStageController(packageURL: url) {
-                                loaded[url.path] = controller
-                                PreviewLog.write("\(label)画布打开成功")
-                            } else {
-                                PreviewLog.write("\(label)画布打开失败")
-                            }
-                        } else {
-                            PreviewLog.write("\(label)画布用预加载")
-                        }
+                    if loaded[url.path] != nil {
+                        PreviewLog.write("\(label)画布用预加载")
                         loadNext(index + 1)
+                        return
+                    }
+                    let size = (try? FileManager.default.attributesOfItem(
+                        atPath: url.appendingPathComponent("scene.caml").path
+                    )[.size] as? NSNumber)?.int64Value ?? 0
+                    PreviewLog.write("开始打开\(label)画布（\(index + 1)/\(canvasURLs.count)）：\(url.lastPathComponent)，scene \(size) 字节")
+                    let started = Date()
+                    var settled = false
+                    // 超时隔离：45 秒没打开就跳过这层，界面报进度继续。
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 45) {
+                        guard !settled, !coordinator.cancelled,
+                              coordinator.loadedKey == key else { return }
+                        settled = true
+                        failedPaths.insert(url.path)
+                        PreviewLog.write("\(label)画布打开超时（45 秒），跳过该层")
+                        loadNext(index + 1)
+                    }
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        let controller = try? CamloCAStageController(packageURL: url)
+                        let elapsed = String(format: "%.1f", Date().timeIntervalSince(started))
+                        DispatchQueue.main.async {
+                            if settled {
+                                // 已超时跳过，晚到结果丢弃拆掉。
+                                controller?.teardown()
+                                PreviewLog.write("\(label)画布晚到（\(elapsed) 秒），已丢弃")
+                                return
+                            }
+                            settled = true
+                            guard !coordinator.cancelled, coordinator.loadedKey == key else {
+                                controller?.teardown()
+                                onCanvasLoading(false)
+                                return
+                            }
+                            if let controller {
+                                loaded[url.path] = controller
+                                PreviewLog.write("\(label)画布打开成功，耗时 \(elapsed) 秒")
+                            } else {
+                                failedPaths.insert(url.path)
+                                PreviewLog.write("\(label)画布打开失败，耗时 \(elapsed) 秒")
+                            }
+                            loadNext(index + 1)
+                        }
                     }
                     return
                 }
@@ -838,15 +867,13 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
                     variant,
                     styleSummary: styleSummary,
                     duoSurface: duoSurface,
-                    preloadedControllers: loaded
+                    preloadedControllers: loaded,
+                    failedCanvasPaths: failedPaths
                 )
                 let detectedParallax = !uiView.parallaxTargets.isEmpty
                 let scrubAvailable = uiView.hasPropertyTargets
                 uiView.setGyroEnabled(coordinator.latestGyroEnabled)
                 uiView.setClockVisible(coordinator.latestShowClock)
-                // loadVariant 里已经切到当前态并播点亮过渡，这里不要再切一次，
-                // 重复 setState 同一态会把刚开始的过渡打断/重播。
-                // 只有加载期间用户已经切了态，才补切过去。
                 if uiView.currentStage != coordinator.latestStage {
                     uiView.transition(to: coordinator.latestStage, speed: 1.0, force: true)
                 }
@@ -998,14 +1025,18 @@ final class CamloLiveStageUIView: UIView {
         _ variant: ResolvedCAPackageVariant,
         styleSummary: ParsedPosterStyleSummary,
         duoSurface: DuoScreenSurface = .outerCover,
-        preloadedControllers: [String: CamloCAStageController] = [:]
+        preloadedControllers: [String: CamloCAStageController] = [:],
+        failedCanvasPaths: Set<String> = []
     ) -> (fatal: String?, warnings: [String]) {
-        // 预加载命中直接用；没命中（预加载失败）按老路现场加载。
+        // 后台打开成功才进 preloadedControllers；失败/超时的层
+        // 在 failedCanvasPaths 里，组装时直接跳过，绝不在主线程
+        // 同步重试打开大画布冻界面（build26）。
         func makeController(_ url: URL) throws -> CamloCAStageController {
             if let preloaded = preloadedControllers[url.path] {
                 return preloaded
             }
-            return try CamloCAStageController(packageURL: url)
+            throw NSError(domain: "com.tendies.viewer.preview", code: 1006,
+                          userInfo: [NSLocalizedDescriptionKey: "画布打开失败或超时"])
         }
         teardown()
         activeDuoSurface = duoSurface

@@ -18,17 +18,22 @@ enum PreviewLog {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
             .first?.appendingPathComponent("native-preview.log")
     }
+    private static let queue = DispatchQueue(label: "preview.log")
     static func write(_ message: String) {
-        guard let url = fileURL else { return }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
-        let line = "\(formatter.string(from: Date())) \(message)\n"
-        if let handle = try? FileHandle(forWritingTo: url) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: Data(line.utf8))
-        } else {
-            try? Data(line.utf8).write(to: url)
+        // 后台画布线程和主线程都会写日志，串行队列防交错/丢行。
+        queue.sync {
+            guard let url = fileURL else { return }
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+            let line = "\(formatter.string(from: Date())) \(message)\n"
+            if let handle = try? FileHandle(forWritingTo: url) {
+                defer { try? handle.close() }
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: Data(line.utf8))
+                try? handle.synchronize()
+            } else {
+                try? Data(line.utf8).write(to: url)
+            }
         }
     }
 }
@@ -1982,6 +1987,7 @@ final class NativePreviewLoader: ObservableObject {
                     guard let self, self.generation == gen else { return }
                     self.watchdog?.cancel()
                     self.task = nil
+                    PreviewLog.write("准备完成，切到画布上屏")
                     self.phase = .ready(prepared)
                 }
             } catch NativePreviewError.cancelled {
