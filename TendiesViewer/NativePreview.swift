@@ -946,6 +946,13 @@ struct NativeGlassClockView: View {
             // 字形玻璃四层：折射暗边 / 玻璃字身渐变 / 上沿镜面 / 下沿回光。
             // 停靠点和网页 clock-glass 同一套，字身半透、壁纸透得出来。
             ZStack {
+                // build34 真机液态字形：折射色边（左上冷光/右下暖光微错位）
+                label.foregroundStyle(Color.cyan.opacity(0.28))
+                    .offset(x: -timeSize * 0.006, y: -timeSize * 0.008)
+                    .blur(radius: timeSize * 0.004)
+                label.foregroundStyle(Color.orange.opacity(0.20))
+                    .offset(x: timeSize * 0.006, y: timeSize * 0.008)
+                    .blur(radius: timeSize * 0.004)
                 label
                     .foregroundStyle(Color.black.opacity(0.38))
                     .offset(y: timeSize * 0.022)
@@ -980,6 +987,23 @@ struct NativeGlassClockView: View {
                         ],
                         startPoint: .top, endPoint: .bottom
                     ))
+                // 斜向镜面高光：只在字形上半掠过，照真机玻璃反光
+                label
+                    .foregroundStyle(LinearGradient(
+                        stops: [
+                            .init(color: .white.opacity(0), location: 0.18),
+                            .init(color: .white.opacity(0.55), location: 0.34),
+                            .init(color: .white.opacity(0), location: 0.5),
+                        ],
+                        startPoint: .topLeading, endPoint: .bottomTrailing
+                    ))
+                    .blendMode(.screen)
+                // 边缘亮线：上沿一像素高光勾出玻璃厚度
+                label
+                    .foregroundStyle(Color.white.opacity(0.65))
+                    .offset(y: -timeSize * 0.012)
+                    .mask(LinearGradient(colors: [.white, .clear],
+                                         startPoint: .top, endPoint: .center))
             }
             .shadow(color: .black.opacity(0.28), radius: timeSize * 0.06, y: timeSize * 0.02)
             // build32 去底板：不再套 glassEffect 圆角矩形，
@@ -1184,34 +1208,8 @@ struct NativePreviewView: View {
                     .transition(.opacity)
                 }
             }
-            .overlay(alignment: .topLeading) {
-                if !name.isEmpty {
-                    Text(name)
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: geometry.size.width * 0.52, alignment: .leading)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .padding(.leading, 16)
-                        .padding(.top, windowSafeTop + 6)
-                        .opacity(1 - sleepAmount)
-                }
-            }
             .overlay(alignment: .topTrailing) {
                 HStack(spacing: 10) {
-                    Button(action: shareOriginal) {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(.white.opacity(shareAvailable ? 1 : 0.45))
-                            .frame(width: 44, height: 44)
-                            .background(.ultraThinMaterial, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .contentShape(Circle())
-                    .accessibilityLabel("分享原包")
                     Button(action: closePreview) {
                         Image(systemName: "xmark")
                             .font(.system(size: 15, weight: .bold))
@@ -1510,7 +1508,8 @@ struct NativePreviewView: View {
                 .padding(.horizontal, 54 * shell)
                 .padding(.bottom, 77 * shell)
                 .offset(y: lockCardOffsetY)
-                .opacity(1 - sleepAmount)
+                // build34：圆钮随解锁进度淡出，桌面不浮钮
+                .opacity((1 - sleepAmount) * (1 - unlockAmount))
 
                 // 操作提示药丸留着（查看器自己的提示，真机没有）：
                 // 放在两钮中间，不挡锁屏壳元素，息屏时藏起来。
@@ -1819,20 +1818,9 @@ struct NativePreviewView: View {
             // 不再 170pt 就满格。之前满格太早 + 60pt 提前切态整段
             // 过渡播完，刚上滑一点就到海面、没有推进动画。
             scrubProgress = max(0, min(1, distance / max(320, cardTravel * 0.6)))
-            if !committedEarly,
-               scrubProgress >= 0.55 || (distance >= 120 && directionalVelocity >= 900) {
-                committedEarly = true
-                transitionSpeed = speedForVelocity(directionalVelocity)
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
-                    stage = target
-                }
-            } else if committedEarly, distance < 6 {
-                committedEarly = false
-                transitionSpeed = 1.0
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
-                    stage = dragBaseStage
-                }
-            }
+            // build34 真跟手：拖动中不提前切态、不整段播过渡。
+            // 进度只由手指位移决定，滑多少动多少、停住不动、回滑倒退；
+            // 松手才按进度/速度决定落位。
         }
     }
 
@@ -1869,7 +1857,7 @@ struct NativePreviewView: View {
             let distance = up ? -translation.height : translation.height
             let directionalVelocity = up ? -dragVelocity : dragVelocity
             let shouldCommit = committedEarly
-                || scrubProgress >= 0.4
+                || scrubProgress >= 0.35
                 || (distance >= 14 && directionalVelocity >= 550)
             transitionSpeed = shouldCommit
                 ? speedForVelocity(directionalVelocity)

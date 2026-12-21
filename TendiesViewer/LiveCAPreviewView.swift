@@ -1119,11 +1119,7 @@ final class UIKitCanvasStageHost {
             // 才触发，锁屏卡已经滑走，看着就是没动画直接跳桌面。
             // 手势已提前切态（stage 已是目标态）时，跟手期间就把
             // 状态过渡播起来，推进动画和手指一起走。
-            if stage == scrubTo, stage != scrubFrom,
-               stageView.currentStage != stage {
-                PreviewLog.write("跟手期间触发状态过渡：\(scrubFrom)->\(stage)")
-                stageView.transition(to: stage, speed: transitionSpeed)
-            }
+            // build34：跟手期间不触发整段过渡，scrub 本身 1:1 驱动。
         } else if stageView.currentStage != stage {
             // 只在真切态时播过渡；之前 force:true 每次松手都重播，
             // 过渡播到一半被打回重来，动画感全没了。
@@ -1212,6 +1208,11 @@ final class CamloLiveStageUIView: UIView {
 
     private(set) var parallaxTargets: [ParallaxTarget] = []
     private var propertyTargets: [PropertyTarget] = []
+    // build34 状态机真 scrub：过渡动画挂上后暂停容器时钟，
+    // 手指进度直接映射容器 timeOffset。
+    private var scrubTransitionTarget: LockScreenStage?
+    private var scrubBeginLocalTime: CFTimeInterval = 0
+    private var scrubDuration: CFTimeInterval = 1.6
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1402,6 +1403,7 @@ final class CamloLiveStageUIView: UIView {
         speed: Double = 1.0,
         force: Bool = false
     ) {
+        resumeScrubClock()
         let stageChanged = (newStage != currentStage) || immediate || force
         currentStage = newStage
         guard stageChanged else { return }
@@ -1534,6 +1536,55 @@ final class CamloLiveStageUIView: UIView {
             )
         }
         CATransaction.commit()
+        scrubStateTransition(from: from, to: to, progress: p)
+    }
+
+    /// 状态控制器包真跟手（build34）：先把目标态过渡挂上，
+    /// 立刻暂停容器时钟，之后手指进度 1:1 映射 timeOffset——
+    /// 滑多少动多少、停住不动、回滑倒退。松手 transition()
+    /// 恢复时钟，剩余动画自然播完或切回。
+    private func scrubStateTransition(from: LockScreenStage, to: LockScreenStage, progress: Double) {
+        guard propertyTargets.isEmpty, !stageControllers.isEmpty, from != to else { return }
+        if scrubTransitionTarget != to {
+            resumeScrubClock()
+            // 挂目标态过渡（currentStage 同步到目标，松手落位一致）
+            transition(to: to, speed: 1.0, force: true)
+            scrubTransitionTarget = to
+            scrubDuration = maxTransitionDuration()
+            scrubBeginLocalTime = stageContainerLayer.convertTime(CACurrentMediaTime(), from: nil)
+            stageContainerLayer.speed = 0
+            stageContainerLayer.timeOffset = scrubBeginLocalTime
+            PreviewLog.write("真跟手 scrub 开始：\(from)->\(to)，过渡时长 \(String(format: "%.2f", scrubDuration)) 秒")
+        }
+        stageContainerLayer.timeOffset = scrubBeginLocalTime + progress * scrubDuration
+    }
+
+    private func resumeScrubClock() {
+        guard scrubTransitionTarget != nil else { return }
+        scrubTransitionTarget = nil
+        let paused = stageContainerLayer.timeOffset
+        stageContainerLayer.speed = 1
+        stageContainerLayer.timeOffset = 0
+        stageContainerLayer.beginTime = 0
+        let localNow = stageContainerLayer.convertTime(CACurrentMediaTime(), from: nil)
+        stageContainerLayer.beginTime = localNow - paused
+    }
+
+    /// 过渡动画最长时长：递归收集各画布根层动画 duration。
+    private func maxTransitionDuration() -> CFTimeInterval {
+        var best: CFTimeInterval = 0
+        func walk(_ layer: CALayer, depth: Int) {
+            guard depth < 8 else { return }
+            for key in layer.animationKeys() ?? [] {
+                if let anim = layer.animation(forKey: key), anim.duration > best,
+                   anim.duration < 10 {
+                    best = anim.duration
+                }
+            }
+            for sub in layer.sublayers ?? [] { walk(sub, depth: depth + 1) }
+        }
+        for controller in stageControllers { walk(controller.rootLayer, depth: 0) }
+        return best > 0.2 ? best : 1.6
     }
 
     func setClockVisible(_ visible: Bool) {
@@ -1640,7 +1691,8 @@ final class CamloLiveStageUIView: UIView {
         let docRatio = max(docSize.width, 1) / max(docSize.height, 1)
         isAspectFit = abs(viewRatio / docRatio - 1) > 0.18
         let aspectScale = isAspectFit ? min(sx, sy) : max(sx, sy)
-        stageContainerLayer.sublayerTransform = CATransform3DMakeScale(aspectScale, aspectScale, 1)
+        // build34 过渡横缝：画布微放大 1.5% 吃掉边缘缝
+        stageContainerLayer.sublayerTransform = CATransform3DMakeScale(aspectScale * 1.015, aspectScale * 1.015, 1)
 
         let center = CGPoint(x: viewW * 0.5, y: viewH * 0.5)
         let docCenter = CGPoint(x: docSize.width * 0.5, y: docSize.height * 0.5)
