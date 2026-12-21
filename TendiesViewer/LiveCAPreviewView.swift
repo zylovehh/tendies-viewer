@@ -752,6 +752,7 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> CamloLiveStageUIView {
+        PreviewLog.write("画布宿主创建")
         let view = CamloLiveStageUIView()
         context.coordinator.bind(to: view)
         return view
@@ -759,6 +760,9 @@ struct CAPackageCanvasHostView: UIViewRepresentable {
 
     func updateUIView(_ uiView: CamloLiveStageUIView, context: Context) {
         let coordinator = context.coordinator
+        if coordinator.loadedKey == nil {
+            PreviewLog.write("画布宿主首次更新")
+        }
         coordinator.latestStage = stage
         coordinator.latestGyroEnabled = gyroEnabled
         coordinator.latestShowClock = showClock
@@ -1038,7 +1042,9 @@ final class CamloLiveStageUIView: UIView {
             throw NSError(domain: "com.tendies.viewer.preview", code: 1006,
                           userInfo: [NSLocalizedDescriptionKey: "画布打开失败或超时"])
         }
+        PreviewLog.write("组装小步：清理旧舞台")
         teardown()
+        PreviewLog.write("组装小步：清理完成")
         activeDuoSurface = duoSurface
         duoVariantActive = false
         var warnings: [String] = variant.missingLayerNames.map {
@@ -1086,6 +1092,7 @@ final class CamloLiveStageUIView: UIView {
                     primaryDocSize = bg.documentSize
                     primaryFlipped = bg.isGeometryFlipped
                     bg.rootLayer.zPosition = 0
+                    PreviewLog.write("组装小步：底图根层挂载前")
                     stageContainerLayer.addSublayer(bg.rootLayer)
                     layeredBgLayer = bg.rootLayer
                     viewableCount += 1
@@ -1113,6 +1120,7 @@ final class CamloLiveStageUIView: UIView {
                     let fl = try makeController(flURL)
                     stageControllers.append(fl)
                     fl.rootLayer.zPosition = 20
+                    PreviewLog.write("组装小步：中层根层挂载前")
                     stageContainerLayer.addSublayer(fl.rootLayer)
                     layeredFlLayer = fl.rootLayer
                     viewableCount += 1
@@ -1125,6 +1133,7 @@ final class CamloLiveStageUIView: UIView {
                     let fg = try makeController(fgURL)
                     stageControllers.append(fg)
                     fg.rootLayer.zPosition = 30
+                    PreviewLog.write("组装小步：顶层根层挂载前")
                     stageContainerLayer.addSublayer(fg.rootLayer)
                     layeredFgLayer = fg.rootLayer
                     viewableCount += 1
@@ -1169,8 +1178,11 @@ final class CamloLiveStageUIView: UIView {
             clockLayer = cLayer
         }
 
+        PreviewLog.write("组装小步：布局前")
         layoutStageLayers()
+        PreviewLog.write("组装小步：切初始态前")
         transition(to: currentStage, immediate: true)
+        PreviewLog.write("组装小步：切初始态完成")
         return (fatal: fatalMessage, warnings: warnings)
     }
 

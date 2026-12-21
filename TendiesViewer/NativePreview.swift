@@ -21,11 +21,13 @@ enum PreviewLog {
     private static let queue = DispatchQueue(label: "preview.log")
     static func write(_ message: String) {
         // 后台画布线程和主线程都会写日志，串行队列防交错/丢行。
-        queue.sync {
+        // build27 改异步：同步等落盘会冻主线程，卡点日志反而写不出。
+        let stamp = Date()
+        queue.async {
             guard let url = fileURL else { return }
             let formatter = DateFormatter()
             formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
-            let line = "\(formatter.string(from: Date())) \(message)\n"
+            let line = "\(formatter.string(from: stamp)) \(message)\n"
             if let handle = try? FileHandle(forWritingTo: url) {
                 defer { try? handle.close() }
                 _ = try? handle.seekToEnd()
@@ -1007,6 +1009,7 @@ struct NativePreviewView: View {
     @State private var viewSize: CGSize = .zero
     @State private var warnings: [String] = []
     @State private var canvasLoading = false
+    @State private var canvasDone = false
     @State private var canvasProgress = "正在打开画布…"
     @State private var canvasWatchdogToken = 0
     @State private var parallaxDetected = false
@@ -1219,8 +1222,9 @@ struct NativePreviewView: View {
             canvasWatchdogToken += 1
             guard loading else { return }
             let token = canvasWatchdogToken
-            DispatchQueue.main.asyncAfter(deadline: .now() + 90) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
                 if canvasLoading && canvasWatchdogToken == token {
+                    PreviewLog.write("画布上屏超时（60 秒），进度：\(canvasProgress)")
                     canvasLoading = false
                     loader.markFailed(
                         message: "画布打开超时，这张壁纸可能和当前系统不合。点重新打开再试，或先看静态封面。",
@@ -1378,6 +1382,7 @@ struct NativePreviewView: View {
                 },
                 onCanvasLoading: { loading in
                     canvasLoading = loading
+                    if !loading { canvasDone = true }
                 },
                 onCanvasProgress: { text in
                     canvasProgress = text
@@ -1497,6 +1502,8 @@ struct NativePreviewView: View {
         )
         .animation(.spring(response: 0.42, dampingFraction: 0.86), value: stage)
         .onAppear {
+            PreviewLog.write("上屏界面出现，等待画布组装")
+            if !canvasLoading && !canvasDone { canvasLoading = true }
             if gyroEnabled(for: prepared.descriptor) {
                 MotionTiltManager.shared.startSession(token: sessionToken)
             }
