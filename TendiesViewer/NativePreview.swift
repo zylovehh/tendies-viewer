@@ -924,13 +924,10 @@ struct NativeGlassClockView: View {
             .foregroundStyle(settings.color)
         if settings.solid {
             label.shadow(color: .black.opacity(0.3), radius: dateSize * 0.06, y: dateSize * 0.02)
-        } else if #available(iOS 26.0, *) {
-            label
-                .padding(.horizontal, 10 * scale)
-                .padding(.vertical, 3 * scale)
-                .glassEffect(.clear.tint(settings.color.opacity(0.12)), in: Capsule())
         } else {
-            label.shadow(color: .black.opacity(0.3), radius: dateSize * 0.06, y: dateSize * 0.02)
+            // build32 去底板：glassEffect 套胶囊是一块玻璃板，真机
+            // 锁屏日期没有板。玻璃只长在字形上（遮罩），无板。
+            glyphGlass(label, size: dateSize)
         }
     }
 
@@ -985,26 +982,33 @@ struct NativeGlassClockView: View {
                     ))
             }
             .shadow(color: .black.opacity(0.28), radius: timeSize * 0.06, y: timeSize * 0.02)
-            .padding(.horizontal, timeSize * 0.08)
-            .modifier(NativeClockGlassModifier(color: settings.color, corner: timeSize * 0.22))
+            // build32 去底板：不再套 glassEffect 圆角矩形，
+            // 那是一块玻璃板，真机锁屏时钟只有玻璃字、没有板。
         }
     }
 }
 
-/// 系统原生液态玻璃（iOS 26+ glassEffect 清透档），旧系统不套。
-private struct NativeClockGlassModifier: ViewModifier {
-    var color: Color
-    var corner: CGFloat
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.glassEffect(
-                .clear.tint(color.opacity(0.10)),
-                in: RoundedRectangle(cornerRadius: corner)
-            )
-        } else {
-            content
-        }
+/// 字形玻璃（build32）：系统 glassEffect 只能套形状，套时钟就是
+/// 一块圆角玻璃板，真机锁屏没有这块板。改遮罩：玻璃材质和
+/// 高光渐变只长在字形笔画上，字外全透明，就是玻璃字。
+private func glyphGlass(_ label: Text, size: CGFloat) -> some View {
+    ZStack {
+        label.foregroundStyle(Color.black.opacity(0.35))
+            .offset(y: size * 0.03)
+            .blur(radius: size * 0.02)
+        Rectangle()
+            .fill(.ultraThinMaterial)
+            .mask(label)
+        label.foregroundStyle(LinearGradient(
+            stops: [
+                .init(color: .white.opacity(0.85), location: 0),
+                .init(color: .white.opacity(0.45), location: 0.45),
+                .init(color: .white.opacity(0.65), location: 1),
+            ],
+            startPoint: .top, endPoint: .bottom
+        ))
     }
+    .shadow(color: .black.opacity(0.25), radius: size * 0.05, y: size * 0.02)
 }
 
 // MARK: - SwiftUI 预览界面（手势 + Dock + 关闭 + 加载/失败提示）
@@ -1094,10 +1098,12 @@ struct NativePreviewView: View {
         return top > 0 ? top : 59
     }
 
-    /// 陀螺仪开不开：包声明要设备运动、或探测到视差组、或分层包
-    /// （分层包走假视差倾斜），三者任一就开。
+    /// 陀螺仪开不开：只认包自己声明的——Wallpaper.plist 写了
+    /// wantsDeviceMotion、或是参数化包、或画布里探测到视差组。
+    /// build31 哥哥实证：看石穿海本来没陀螺仪，分层包被硬加
+    /// 假视差倾斜，预览不是真机效果。没声明就不加倾斜。
     private func gyroEnabled(for descriptor: ResolvedCAPackageDescriptor) -> Bool {
-        descriptor.wantsDeviceMotion || parallaxDetected || descriptor.defaultVariant.isLayered
+        descriptor.wantsDeviceMotion || parallaxDetected
     }
 
     private var currentGyroEnabled: Bool {
@@ -1716,9 +1722,11 @@ struct NativePreviewView: View {
     }
 
     private func speedForVelocity(_ velocity: CGFloat) -> Double {
+        // build32：倍速封顶 1.2。之前最高 2.4 倍，包里约 2 秒的
+        // 解锁推进过渡被压到 1 秒内，哥哥看着就是没动画直接跳桌面。
         let v = abs(velocity)
         guard v > 500 else { return 1.0 }
-        return min(2.4, 1.0 + Double(v - 500) / 900.0)
+        return min(1.2, 1.0 + Double(v - 500) / 900.0)
     }
 
     private func handleDragChanged(_ value: DragGesture.Value) {
@@ -1798,7 +1806,7 @@ struct NativePreviewView: View {
             scrubTo = target
             scrubProgress = max(0, min(1, distance / 170))
             if !committedEarly,
-               distance >= 22 || (distance >= 12 && directionalVelocity >= 650) {
+               distance >= 60 || (distance >= 30 && directionalVelocity >= 650) {
                 committedEarly = true
                 transitionSpeed = speedForVelocity(directionalVelocity)
                 withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
@@ -2332,10 +2340,9 @@ final class NativePreviewViewController: UIViewController {
         let key = prepared.descriptor.id
         canvasHost.stageView.isHidden = false
         canvasHost.setClockVisible(!NativePreviewView.systemGlassAvailable)
-        canvasHost.setGyroEnabled(
-            prepared.descriptor.wantsDeviceMotion
-                || prepared.descriptor.defaultVariant.isLayered
-        )
+        // 陀螺仪只认包声明（build32）：没声明不加倾斜，
+        // 视差组探测到再由 onParallaxDetected 打开。
+        canvasHost.setGyroEnabled(prepared.descriptor.wantsDeviceMotion)
         guard canvasMountedKey != key else {
             PreviewLog.write("UIKit画布已挂载，忽略重复组装")
             return

@@ -1114,8 +1114,20 @@ final class UIKitCanvasStageHost {
         latestStage = stage
         if scrubProgress >= 0 {
             stageView.scrub(from: scrubFrom, to: scrubTo, progress: scrubProgress)
-        } else {
-            stageView.transition(to: stage, speed: transitionSpeed, force: true)
+            // build32 解锁动画：状态控制器包 scrub 只插值属性组，
+            // 画面本体的状态过渡之前被拖到松手（scrubProgress=-1）
+            // 才触发，锁屏卡已经滑走，看着就是没动画直接跳桌面。
+            // 手势已提前切态（stage 已是目标态）时，跟手期间就把
+            // 状态过渡播起来，推进动画和手指一起走。
+            if stage == scrubTo, stage != scrubFrom,
+               stageView.currentStage != stage {
+                PreviewLog.write("跟手期间触发状态过渡：\(scrubFrom)->\(stage)")
+                stageView.transition(to: stage, speed: transitionSpeed)
+            }
+        } else if stageView.currentStage != stage {
+            // 只在真切态时播过渡；之前 force:true 每次松手都重播，
+            // 过渡播到一半被打回重来，动画感全没了。
+            stageView.transition(to: stage, speed: transitionSpeed)
         }
     }
 
